@@ -252,4 +252,19 @@ npm run typecheck
 
 # 프로덕션 빌드 (dist/ 생성)
 npm run build
+
+# GitHub Pages용 OpenAPI 3.1 JSON 재생성
+npm run docs:openapi
 ```
+
+---
+
+## GitHub Pages API 가이드 배포 (`docs/github-pages`)
+
+`docs/github-pages/` 폴더에는 빌드 도구 없이 즉시 서빙되는 한국어 API 통합 가이드(`index.html`)와 Scalar 기반 인터랙티브 OpenAPI 3.1 레퍼런스(`reference.html`, `openapi.json`)가 포함되어 있습니다.
+
+- **로컬 스펙 동기화**: API 스키마를 변경한 뒤 `npm run docs:openapi`를 실행하면 `src/shared/openapi/registry.ts` 기준으로 `docs/github-pages/openapi.json`이 갱신됩니다.
+- **GitHub Pages 활성화 방법**:
+  1. GitHub 리포지토리의 **Settings → Pages**로 이동합니다.
+  2. **Build and deployment → Source**를 **GitHub Actions**로 선택합니다.
+  3. `main` 브랜치에 push(또는 Actions 탭에서 `Deploy API Docs to GitHub Pages` 수동 실행)하면 [.github/workflows/deploy-pages.yml](.github/workflows/deploy-pages.yml)이 최신 `openapi.json`을 생성하고 `docs/github-pages`를 자동 배포합니다.

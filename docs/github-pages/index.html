@@ -1,0 +1,771 @@
+<!DOCTYPE html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Auth &amp; RBAC API Guide — auth-framework</title>
+    <meta
+      name="description"
+      content="사내 업무용 JWT 인증, 가입 승인, Append-only 단위 권한 스냅샷 RBAC, 이메일 비밀번호 초기화 API 연동 및 운영 가이드"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="menu-toggle" class="icon-btn menu-toggle" type="button" aria-label="목차 열기">
+          목차
+        </button>
+        <a class="brand" href="./index.html">
+          <span>auth-framework</span>
+          <span class="brand-badge">OpenAPI 3.1 · v1</span>
+        </a>
+      </div>
+      <nav class="topbar-nav" aria-label="주요 문서 이동">
+        <a class="nav-pill active" href="./index.html">API 가이드</a>
+        <a class="nav-pill primary" href="./reference.html">API Reference (Scalar)</a>
+        <a class="nav-pill" href="./openapi.json" target="_blank" rel="noopener">openapi.json</a>
+        <button id="theme-toggle" class="icon-btn" type="button">다크 모드</button>
+      </nav>
+    </header>
+
+    <div class="layout">
+      <aside id="sidebar" class="sidebar" aria-label="문서 목차">
+        <div class="sidebar-group">
+          <p class="sidebar-title">시작하기</p>
+          <ul class="sidebar-links">
+            <li><a href="#overview">개요 및 아키텍처</a></li>
+            <li><a href="#conventions">공통 API 규약</a></li>
+            <li><a href="#endpoints">전체 엔드포인트 요약</a></li>
+          </ul>
+        </div>
+        <div class="sidebar-group">
+          <p class="sidebar-title">인증 &amp; 사용자 연동</p>
+          <ul class="sidebar-links">
+            <li><a href="#auth-flow">회원가입·승인·로그인 흐름</a></li>
+            <li><a href="#refresh-modes">Refresh Token (body / cookie)</a></li>
+            <li><a href="#self-service">일반 사용자 Self-Service</a></li>
+            <li><a href="#password-reset">이메일 비밀번호 초기화</a></li>
+          </ul>
+        </div>
+        <div class="sidebar-group">
+          <p class="sidebar-title">RBAC &amp; 관리자 API</p>
+          <ul class="sidebar-links">
+            <li><a href="#rbac-model">Append-only 스냅샷 RBAC</a></li>
+            <li><a href="#admin-apis">관리자 사용자·역할 API 예제</a></li>
+            <li><a href="#guardrails">보안 가드레일</a></li>
+          </ul>
+        </div>
+        <div class="sidebar-group">
+          <p class="sidebar-title">레퍼런스 &amp; 운영</p>
+          <ul class="sidebar-links">
+            <li><a href="#error-codes">표준 에러 코드표</a></li>
+            <li><a href="#operations">부트스트랩 CLI &amp; Redis 전환</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <main class="content">
+        <div class="hero" id="overview">
+          <h1>Auth &amp; RBAC API 통합 가이드</h1>
+          <p>
+            사내 업무용 서비스를 위한 <strong>JWT 인증</strong>, <strong>가입 승인 워크플로우</strong>,
+            <strong>Append-only 단위 권한 스냅샷 기반 RBAC</strong>, <strong>이메일 비밀번호 초기화</strong>
+            범용 API 백엔드 연동 및 운영 문서입니다.
+          </p>
+          <div class="feature-chips">
+            <span class="chip">PII 최소화 (email 미저장)</span>
+            <span class="chip">Access + Refresh Rotation</span>
+            <span class="chip">Redis 전환 대비 Store</span>
+            <span class="chip">Append-only Permission Snapshot</span>
+            <span class="chip">Express 5 · Zod v4 · OpenAPI 3.1</span>
+          </div>
+        </div>
+
+        <div class="base-url-bar" role="region" aria-label="Base URL 설정">
+          <label for="base-url-input">예제 Base URL</label>
+          <input
+            id="base-url-input"
+            class="base-url-input"
+            type="url"
+            value="http://localhost:3000"
+            placeholder="https://api-dev.corp.internal"
+          />
+          <div class="preset-group">
+            <button class="preset-btn" type="button" data-base-url="http://localhost:3000">
+              로컬 (3000)
+            </button>
+            <button class="preset-btn" type="button" data-base-url="http://localhost">
+              Nginx (80)
+            </button>
+            <button class="preset-btn" type="button" data-base-url="https://api-stage.corp.internal">
+              Stage 예시
+            </button>
+          </div>
+        </div>
+
+        <section>
+          <h2>핵심 설계 요약</h2>
+          <div class="card-grid">
+            <div class="card">
+              <h4>1. PII 저장 최소화</h4>
+              <p>
+                <code>users</code> 컬렉션에 <code>email</code>을 저장하지 않고 사내 식별자
+                <code>userId</code>, <code>org</code>, <code>partname</code>만 보관합니다. 메일 발송 시점에만
+                <code>${userId}@${MAIL_FIXED_DOMAIN}</code>으로 조합합니다.
+              </p>
+            </div>
+            <div class="card">
+              <h4>2. 즉시성 있는 세션·권한 무효화</h4>
+              <p>
+                매 요청 DB 실시간 조회 + <code>tokenVersion</code> 검증으로 로그아웃, 비밀번호 변경,
+                Soft Delete, 역할 변경/회수가 미만료 Access Token에도 즉시 반영됩니다.
+              </p>
+            </div>
+            <div class="card">
+              <h4>3. Append-only 단위 권한 스냅샷</h4>
+              <p>
+                단위 권한은 불변 스냅샷(<code>permission_snapshots</code>)으로 버전 관리하며, 런타임은
+                항상 DB 최신 스냅샷만 참조하여 단순 Allow 정확 매칭으로 평가합니다.
+              </p>
+            </div>
+            <div class="card">
+              <h4>4. Redis 전환 대비 Refresh Token</h4>
+              <p>
+                별도 <code>refresh_tokens</code> 컬렉션(TTL 인덱스)과 <code>RefreshTokenStore</code>
+                인터페이스로 분리되어 비즈니스 로직 수정 없이 Redis 어댑터로 교체할 수 있습니다.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section id="conventions">
+          <h2>공통 API 규약</h2>
+          <p>
+            모든 비즈니스 API는 <code>/api/v1</code> 프리픽스를 사용하며, JSON 요청 시
+            <code>Content-Type: application/json</code> 헤더(최대 <code>1MB</code>)를 전송합니다.
+            모든 응답 헤더에는 요청 추적용 <code>x-request-id</code>가 포함됩니다.
+          </p>
+
+          <h3>표준 응답 Envelope</h3>
+          <div class="code-block">
+            <div class="code-header">
+              <span>성공 응답 (2xx)</span>
+              <button class="copy-btn" type="button">복사</button>
+            </div>
+            <pre><code>{
+  "success": true,
+  "data": { "...": "..." },
+  "meta": {
+    "requestId": "9f2a1c4e-7b21-4e6a-8c34-612d3948b0fa",
+    "page": 1,
+    "limit": 20,
+    "total": 42,
+    "totalPages": 3
+  }
+}</code></pre>
+          </div>
+
+          <div class="code-block">
+            <div class="code-header">
+              <span>실패 응답 (4xx / 5xx)</span>
+              <button class="copy-btn" type="button">복사</button>
+            </div>
+            <pre><code>{
+  "success": false,
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Request validation failed",
+    "details": {
+      "body": [{ "path": "password", "message": "Password must contain at least one digit" }]
+    }
+  },
+  "meta": {
+    "requestId": "9f2a1c4e-7b21-4e6a-8c34-612d3948b0fa"
+  }
+}</code></pre>
+          </div>
+
+          <ul>
+            <li><strong>인증 헤더</strong>: 보호된 API는 <code>Authorization: Bearer &lt;accessToken&gt;</code> 헤더 필수</li>
+            <li><strong>오프셋 페이지네이션</strong>: <code>?page=1&amp;limit=20</code> (기본 <code>page=1</code>, <code>limit=20</code>, 최대 <code>100</code>)</li>
+            <li><strong>Nginx Rate Limit 기본값</strong>: <code>/api/v1/auth/*</code> 분당 20회(burst 10), 일반 <code>/api/*</code> 초당 30회(burst 50) — 초과 시 <code>429 Too Many Requests</code></li>
+          </ul>
+        </section>
+
+        <section id="endpoints">
+          <h2>전체 엔드포인트 요약</h2>
+          <p>
+            각 엔드포인트의 정확한 Zod 요청/응답 스키마와 인터랙티브 스니펫은
+            <a href="./reference.html">API Reference (Scalar)</a>에서 바로 확인할 수 있습니다.
+          </p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Method</th>
+                  <th>Path</th>
+                  <th>인증 / 필요 권한</th>
+                  <th>설명</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span class="method get">GET</span></td>
+                  <td><code>/health</code></td>
+                  <td>공개</td>
+                  <td>서버 및 MongoDB 연결 상태 확인</td>
+                </tr>
+                <tr>
+                  <td><span class="method post">POST</span></td>
+                  <td><code>/api/v1/auth/signup</code></td>
+                  <td>공개</td>
+                  <td>회원가입 요청 (<code>PENDING</code> 상태 생성)</td>
+                </tr>
+                <tr>
+                  <td><span class="method post">POST</span></td>
+                  <td><code>/api/v1/auth/login</code></td>
+                  <td>공개</td>
+                  <td>로그인 및 Access / Refresh Token 발급</td>
+                </tr>
+                <tr>
+                  <td><span class="method post">POST</span></td>
+                  <td><code>/api/v1/auth/refresh</code></td>
+                  <td>Refresh Token</td>
+                  <td>Refresh Token 회전(Rotation) 및 토큰 재발급</td>
+                </tr>
+                <tr>
+                  <td><span class="method post">POST</span></td>
+                  <td><code>/api/v1/auth/logout</code></td>
+                  <td>Refresh Token (멱등)</td>
+                  <td>현재 기기 세션 폐기 (만료 Access Token 허용)</td>
+                </tr>
+                <tr>
+                  <td><span class="method post">POST</span></td>
+                  <td><code>/api/v1/auth/logout-all</code></td>
+                  <td>인증 (<code>ACTIVE</code>)</td>
+                  <td><code>tokenVersion</code> 증가 + 모든 기기 세션 폐기</td>
+                </tr>
+                <tr>
+                  <td><span class="method post">POST</span></td>
+                  <td><code>/api/v1/auth/password-reset/request</code></td>
+                  <td>공개 (env 토글)</td>
+                  <td>이메일 기반 비밀번호 초기화 요청 (열거 방지)</td>
+                </tr>
+                <tr>
+                  <td><span class="method post">POST</span></td>
+                  <td><code>/api/v1/auth/password-reset/confirm</code></td>
+                  <td>공개 (env 토글)</td>
+                  <td>1회용 토큰 검증 및 새 비밀번호 확정</td>
+                </tr>
+                <tr>
+                  <td><span class="method get">GET</span></td>
+                  <td><code>/api/v1/users/me</code></td>
+                  <td>인증 (<code>ACTIVE</code>)</td>
+                  <td>본인 프로필, 활성 역할 및 유효 권한 조회</td>
+                </tr>
+                <tr>
+                  <td><span class="method patch">PATCH</span></td>
+                  <td><code>/api/v1/users/me/password</code></td>
+                  <td>인증 (<code>ACTIVE</code>)</td>
+                  <td>본인 비밀번호 변경 및 기존 세션 전체 무효화</td>
+                </tr>
+                <tr>
+                  <td><span class="method get">GET</span></td>
+                  <td><code>/api/v1/users</code></td>
+                  <td><code>users:read</code></td>
+                  <td>사용자 목록 조회 (필터·검색·페이지네이션)</td>
+                </tr>
+                <tr>
+                  <td><span class="method get">GET</span></td>
+                  <td><code>/api/v1/users/:id</code></td>
+                  <td><code>users:read</code></td>
+                  <td>사용자 상세 조회</td>
+                </tr>
+                <tr>
+                  <td><span class="method patch">PATCH</span></td>
+                  <td><code>/api/v1/users/:id/approval</code></td>
+                  <td><code>users:approve</code></td>
+                  <td>가입 승인(<code>APPROVE</code>) 또는 거절(<code>REJECT</code>)</td>
+                </tr>
+                <tr>
+                  <td><span class="method patch">PATCH</span></td>
+                  <td><code>/api/v1/users/:id</code></td>
+                  <td><code>users:update</code></td>
+                  <td>사용자 사내 정보(<code>org</code>, <code>partname</code>) 수정</td>
+                </tr>
+                <tr>
+                  <td><span class="method delete">DELETE</span></td>
+                  <td><code>/api/v1/users/:id</code></td>
+                  <td><code>users:delete</code></td>
+                  <td>사용자 Soft 삭제 + 즉시 세션 무효화</td>
+                </tr>
+                <tr>
+                  <td><span class="method post">POST</span></td>
+                  <td><code>/api/v1/users/:id/roles</code></td>
+                  <td><code>users:roles:assign</code></td>
+                  <td>사용자에게 역할 부여</td>
+                </tr>
+                <tr>
+                  <td><span class="method delete">DELETE</span></td>
+                  <td><code>/api/v1/users/:id/roles/:roleId</code></td>
+                  <td><code>users:roles:assign</code></td>
+                  <td>사용자에게서 역할 회수</td>
+                </tr>
+                <tr>
+                  <td><span class="method get">GET</span></td>
+                  <td><code>/api/v1/roles</code></td>
+                  <td><code>roles:read</code></td>
+                  <td>역할 목록 조회 (<code>includeDeleted</code> 옵션)</td>
+                </tr>
+                <tr>
+                  <td><span class="method get">GET</span></td>
+                  <td><code>/api/v1/roles/:id</code></td>
+                  <td><code>roles:read</code></td>
+                  <td>역할 상세 조회</td>
+                </tr>
+                <tr>
+                  <td><span class="method post">POST</span></td>
+                  <td><code>/api/v1/roles</code></td>
+                  <td><code>roles:create</code></td>
+                  <td>커스텀 역할 생성 (최신 스냅샷 권한 키 검증)</td>
+                </tr>
+                <tr>
+                  <td><span class="method patch">PATCH</span></td>
+                  <td><code>/api/v1/roles/:id</code></td>
+                  <td><code>roles:update</code></td>
+                  <td>역할 정보 및 단위 권한 수정</td>
+                </tr>
+                <tr>
+                  <td><span class="method delete">DELETE</span></td>
+                  <td><code>/api/v1/roles/:id</code></td>
+                  <td><code>roles:delete</code></td>
+                  <td>역할 Soft 삭제 (<code>?force=true</code>, 시스템 역할 보호)</td>
+                </tr>
+                <tr>
+                  <td><span class="method get">GET</span></td>
+                  <td><code>/api/v1/permissions</code></td>
+                  <td><code>permissions:read</code></td>
+                  <td>DB 최신 스냅샷 단위 권한 목록 조회</td>
+                </tr>
+                <tr>
+                  <td><span class="method get">GET</span></td>
+                  <td><code>/api/v1/permissions/snapshots</code></td>
+                  <td><code>permissions:read</code></td>
+                  <td>단위 권한 스냅샷 버전 이력 조회</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="auth-flow">
+          <h2>회원가입 · 가입 승인 · 로그인 흐름</h2>
+          <p>
+            신규 가입 계정은 항상 <code>PENDING</code> 상태로 생성되며, 관리자가 승인(<code>ACTIVE</code>)하기 전에는
+            로그인 시 <code>403 AUTH_ACCOUNT_NOT_ACTIVE</code>가 반환됩니다.
+            <code>userId</code>는 소문자로 정규화(<code>/^[a-z0-9._-]{3,64}$/</code>)되며, 비밀번호는
+            8~128자 영문+숫자 조합을 요구합니다.
+          </p>
+
+          <h3>1) 회원가입 요청</h3>
+          <div class="code-block">
+            <div class="code-header">
+              <span>POST /api/v1/auth/signup</span>
+              <button class="copy-btn" type="button">복사</button>
+            </div>
+            <pre><code>curl -X POST "{{BASE_URL}}/api/v1/auth/signup" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "userId": "alice.dev",
+    "password": "InitPassword1!",
+    "org": "ENG",
+    "partname": "Platform"
+  }'</code></pre>
+          </div>
+
+          <h3>2) 로그인 (승인된 ACTIVE 계정)</h3>
+          <div class="code-block">
+            <div class="code-header">
+              <span>POST /api/v1/auth/login</span>
+              <button class="copy-btn" type="button">복사</button>
+            </div>
+            <pre><code>curl -X POST "{{BASE_URL}}/api/v1/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "userId": "alice.dev",
+    "password": "InitPassword1!"
+  }'</code></pre>
+          </div>
+
+          <div class="callout">
+            <strong>감사 추적(Audit) 정책</strong>
+            Soft Delete된 사용자의 <code>userId</code>는 DB에서 영구 점유됩니다. 동일 <code>userId</code>로 재가입을
+            요청하면 <code>409 CONFLICT</code>가 반환됩니다.
+          </div>
+        </section>
+
+        <section id="refresh-modes">
+          <h2>Refresh Token 전송 모드 (`body` vs `cookie`) &amp; Replay 방어</h2>
+          <p>
+            서버 환경변수 <code>REFRESH_TOKEN_TRANSPORT</code>에 따라 클라이언트의 토큰 송수신 방식이 결정됩니다.
+          </p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>항목</th>
+                  <th><code>body</code> 모드 (기본값)</th>
+                  <th><code>cookie</code> 모드 (웹 SPA 권장)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>토큰 수신</td>
+                  <td>로그인/리프레시 응답의 <code>data.refreshToken</code></td>
+                  <td><code>Set-Cookie</code> (<code>HttpOnly</code>, <code>Path=/api/v1/auth</code>) — JSON body에서 생략</td>
+                </tr>
+                <tr>
+                  <td>리프레시 / 로그아웃 요청</td>
+                  <td>요청 body에 <code>{ "refreshToken": "..." }</code> 전달</td>
+                  <td>브라우저 쿠키 자동 전송 (<code>credentials: 'include'</code>)</td>
+                </tr>
+                <tr>
+                  <td>401 실패 시 쿠키 정리</td>
+                  <td>클라이언트 스토리지에서 직접 삭제</td>
+                  <td>서버가 자동으로 <code>Set-Cookie</code> 만료 헤더 전송</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3>토큰 재발급 (Rotation) 및 로그아웃</h3>
+          <div class="code-block">
+            <div class="code-header">
+              <span>POST /api/v1/auth/refresh (body 모드)</span>
+              <button class="copy-btn" type="button">복사</button>
+            </div>
+            <pre><code>curl -X POST "{{BASE_URL}}/api/v1/auth/refresh" \
+  -H "Content-Type: application/json" \
+  -d '{ "refreshToken": "&lt;REFRESH_TOKEN&gt;" }'</code></pre>
+          </div>
+
+          <div class="code-block">
+            <div class="code-header">
+              <span>POST /api/v1/auth/logout (현재 기기) · /logout-all (전체 기기)</span>
+              <button class="copy-btn" type="button">복사</button>
+            </div>
+            <pre><code># 단일 기기 로그아웃 (만료된 Access Token 상태에서도 호출 가능)
+curl -X POST "{{BASE_URL}}/api/v1/auth/logout" \
+  -H "Content-Type: application/json" \
+  -d '{ "refreshToken": "&lt;REFRESH_TOKEN&gt;" }'
+
+# 전체 기기 로그아웃 (tokenVersion 증가 + 모든 Refresh Token 폐기)
+curl -X POST "{{BASE_URL}}/api/v1/auth/logout-all" \
+  -H "Authorization: Bearer &lt;ACCESS_TOKEN&gt;"</code></pre>
+          </div>
+
+          <div class="callout danger">
+            <strong>Replay(재사용) 공격 탐지 시 동작</strong>
+            이미 회전되어 폐기된 이전 Refresh Token이 다시 전송되면 서버는 토큰 탈취로 간주하고 동일
+            <code>familyId</code>에 속한 모든 세션을 즉시 폐기한 뒤 <code>401 AUTH_TOKEN_REUSE_DETECTED</code>를
+            반환합니다. 클라이언트는 이 응답을 받으면 즉시 재로그인 화면으로 이동해야 합니다.
+          </div>
+        </section>
+
+        <section id="self-service">
+          <h2>일반 사용자 Self-Service</h2>
+          <p>
+            인증된 모든 <code>ACTIVE</code> 사용자는 별도 관리자 단위 권한 없이 본인 프로필 조회와 비밀번호 변경을
+            수행할 수 있습니다.
+          </p>
+          <div class="code-block">
+            <div class="code-header">
+              <span>GET /api/v1/users/me &amp; PATCH /api/v1/users/me/password</span>
+              <button class="copy-btn" type="button">복사</button>
+            </div>
+            <pre><code># 본인 프로필 및 유효 권한 조회
+curl "{{BASE_URL}}/api/v1/users/me" \
+  -H "Authorization: Bearer &lt;ACCESS_TOKEN&gt;"
+
+# 본인 비밀번호 변경 (성공 시 기존 Access/Refresh 세션 전체 무효화)
+curl -X PATCH "{{BASE_URL}}/api/v1/users/me/password" \
+  -H "Authorization: Bearer &lt;ACCESS_TOKEN&gt;" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "currentPassword": "InitPassword1!",
+    "newPassword": "NewSecurePassword2!"
+  }'</code></pre>
+          </div>
+        </section>
+
+        <section id="password-reset">
+          <h2>이메일 기반 비밀번호 초기화</h2>
+          <ul>
+            <li><strong>기능 토글</strong>: <code>ENABLE_EMAIL_PASSWORD_RESET=false</code>이면 요청/확정 모두 <code>403 FEATURE_DISABLED</code> 반환</li>
+            <li><strong>동적 수신자</strong>: DB에 이메일을 저장하지 않고 <code>${userId}@${MAIL_FIXED_DOMAIN}</code>으로 발송</li>
+            <li><strong>계정 열거 방지</strong>: 미존재·<code>PENDING</code>·<code>REJECTED</code>·Soft Delete 계정에 대해서도 토큰 생성·발송 없이 활성 계정과 동일한 <code>200 OK</code> 응답 반환</li>
+            <li><strong>1회용 토큰</strong>: DB에 SHA-256 해시 + TTL로 저장되며, 확정 성공 시 <code>tokenVersion</code> 증가 및 전체 Refresh Token 폐기</li>
+          </ul>
+          <div class="code-block">
+            <div class="code-header">
+              <span>초기화 요청 &amp; 새 비밀번호 확정</span>
+              <button class="copy-btn" type="button">복사</button>
+            </div>
+            <pre><code># 1) 초기화 메일 발송 요청
+curl -X POST "{{BASE_URL}}/api/v1/auth/password-reset/request" \
+  -H "Content-Type: application/json" \
+  -d '{ "userId": "alice.dev" }'
+
+# 2) 메일 링크의 token 으로 비밀번호 재설정 확정
+curl -X POST "{{BASE_URL}}/api/v1/auth/password-reset/confirm" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "token": "&lt;RESET_TOKEN_FROM_EMAIL&gt;",
+    "newPassword": "ResetPassword3!"
+  }'</code></pre>
+          </div>
+        </section>
+
+        <section id="rbac-model">
+          <h2>Append-only 단위 권한 스냅샷 기반 RBAC</h2>
+          <p>
+            권한 평가는 와일드카드나 Explicit Deny 없이 <strong>단순 Allow 정확 매칭</strong>으로 수행됩니다:
+            <code>effectivePermissions(u) = (활성 역할들의 permissionKeys 합집합) ∩ (DB 최신 스냅샷 키 집합)</code>.
+            따라서 새 스냅샷에서 제거된 단위 권한이 기존 역할에 남아 있더라도 런타임에서 즉시 무효화됩니다.
+          </p>
+
+          <h3>초기 v1 단위 권한 카탈로그 (10개)</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Permission Key</th>
+                  <th>Category</th>
+                  <th>설명</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><code>users:read</code></td><td><code>user-management</code></td><td>사용자 목록 및 상세 조회</td></tr>
+                <tr><td><code>users:approve</code></td><td><code>user-management</code></td><td>회원가입 요청 승인 및 거절</td></tr>
+                <tr><td><code>users:update</code></td><td><code>user-management</code></td><td>사용자 사내 정보(<code>org</code>, <code>partname</code>) 수정</td></tr>
+                <tr><td><code>users:delete</code></td><td><code>user-management</code></td><td>사용자 Soft 삭제</td></tr>
+                <tr><td><code>users:roles:assign</code></td><td><code>user-management</code></td><td>사용자 역할 부여 및 회수</td></tr>
+                <tr><td><code>roles:read</code></td><td><code>role-management</code></td><td>역할 목록 및 상세 조회</td></tr>
+                <tr><td><code>roles:create</code></td><td><code>role-management</code></td><td>커스텀 역할 생성</td></tr>
+                <tr><td><code>roles:update</code></td><td><code>role-management</code></td><td>역할 정보 및 단위 권한 수정</td></tr>
+                <tr><td><code>roles:delete</code></td><td><code>role-management</code></td><td>역할 Soft 삭제</td></tr>
+                <tr><td><code>permissions:read</code></td><td><code>permission-management</code></td><td>최신 단위 권한 및 스냅샷 이력 조회</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="admin-apis">
+          <h2>관리자 사용자 · 역할 관리 API 예제</h2>
+          <div class="code-block">
+            <div class="code-header">
+              <span>가입 승인 / 거절 &amp; 역할 생성 / 부여 / 삭제</span>
+              <button class="copy-btn" type="button">복사</button>
+            </div>
+            <pre><code># 1) 커스텀 역할 생성 (roles:create)
+curl -X POST "{{BASE_URL}}/api/v1/roles" \
+  -H "Authorization: Bearer &lt;ADMIN_ACCESS_TOKEN&gt;" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "code": "USER_VIEWER",
+    "name": "사용자 조회 담당",
+    "description": "사용자 목록/상세 조회 전용",
+    "permissionKeys": ["users:read"]
+  }'
+
+# 2) 가입 승인 (users:approve — roleIds 미지정 시 기본 USER 역할 부여)
+curl -X PATCH "{{BASE_URL}}/api/v1/users/&lt;USER_OBJECT_ID&gt;/approval" \
+  -H "Authorization: Bearer &lt;ADMIN_ACCESS_TOKEN&gt;" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "decision": "APPROVE",
+    "roleIds": ["&lt;ROLE_OBJECT_ID&gt;"]
+  }'
+
+# 3) 가입 거절 (사유 기록)
+curl -X PATCH "{{BASE_URL}}/api/v1/users/&lt;USER_OBJECT_ID&gt;/approval" \
+  -H "Authorization: Bearer &lt;ADMIN_ACCESS_TOKEN&gt;" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "decision": "REJECT",
+    "reason": "사내 조직 정보 불일치"
+  }'
+
+# 4) 사용 중인 커스텀 역할 강제 Soft 삭제 (roles:delete)
+curl -X DELETE "{{BASE_URL}}/api/v1/roles/&lt;ROLE_OBJECT_ID&gt;?force=true" \
+  -H "Authorization: Bearer &lt;ADMIN_ACCESS_TOKEN&gt;"</code></pre>
+          </div>
+        </section>
+
+        <section id="guardrails">
+          <h2>보안 가드레일</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>상황</th>
+                  <th>HTTP 상태</th>
+                  <th>에러 코드</th>
+                  <th>동작</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>시스템 역할(<code>isSystem: true</code>) 삭제 시도</td>
+                  <td><code>403</code></td>
+                  <td><code>ROLE_SYSTEM_PROTECTED</code></td>
+                  <td><code>?force=true</code>를 전달해도 항상 차단</td>
+                </tr>
+                <tr>
+                  <td>활성 사용자에게 할당된 일반 역할 삭제</td>
+                  <td><code>409</code></td>
+                  <td><code>ROLE_IN_USE</code></td>
+                  <td>기본 차단, <code>?force=true</code> 시 Soft Delete 허용 및 권한 평가에서 즉시 무시</td>
+                </tr>
+                <tr>
+                  <td>관리자 본인 계정 Soft Delete 시도</td>
+                  <td><code>400</code></td>
+                  <td><code>USER_SELF_ACTION_FORBIDDEN</code></td>
+                  <td>자가 잠금 방지를 위해 차단</td>
+                </tr>
+                <tr>
+                  <td>관리자 본인 <code>SUPER_ADMIN</code> 역할 회수 시도</td>
+                  <td><code>400</code></td>
+                  <td><code>USER_SELF_ROLE_LOCKOUT</code></td>
+                  <td>자가 권한 상실 방지를 위해 차단</td>
+                </tr>
+                <tr>
+                  <td>DB 최신 스냅샷에 없는 권한 키로 역할 생성/수정</td>
+                  <td><code>400</code></td>
+                  <td><code>PERMISSION_INVALID_KEYS</code></td>
+                  <td><code>details.invalidKeys</code>에 미존재 키 목록 반환</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="error-codes">
+          <h2>표준 에러 코드표</h2>
+          <p>
+            클라이언트는 HTTP 상태 코드와 함께 <code>error.code</code> 값을 기준으로 분기 처리할 수 있습니다.
+          </p>
+          <div class="filter-row">
+            <input
+              id="error-filter-input"
+              class="filter-input"
+              type="search"
+              placeholder="에러 코드, 상태 코드, 키워드로 필터링 (예: TOKEN, 403, ROLE)"
+            />
+            <span id="error-filter-count" class="filter-count"></span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Error Code</th>
+                  <th>HTTP</th>
+                  <th>발생 사유 및 권장 대응</th>
+                </tr>
+              </thead>
+              <tbody id="error-table-body">
+                <tr><td><code>VALIDATION_ERROR</code></td><td>400 / 413</td><td>Zod 입력 검증 실패, JSON 구문 오류, 1MB 초과 페이로드</td></tr>
+                <tr><td><code>INVALID_ID</code></td><td>400</td><td>잘못된 MongoDB ObjectId 파라미터 형식</td></tr>
+                <tr><td><code>NOT_FOUND</code></td><td>404</td><td>존재하지 않는 API 경로</td></tr>
+                <tr><td><code>CONFLICT</code></td><td>409</td><td>중복 키 충돌 (이미 점유된 <code>userId</code>, 중복 역할 <code>code</code> 등)</td></tr>
+                <tr><td><code>INTERNAL_SERVER_ERROR</code></td><td>500</td><td>예기치 못한 서버 내부 오류 (<code>requestId</code>로 서버 로그 추적)</td></tr>
+                <tr><td><code>FEATURE_DISABLED</code></td><td>403</td><td><code>ENABLE_EMAIL_PASSWORD_RESET=false</code> 등 비활성화된 기능 호출</td></tr>
+                <tr><td><code>AUTH_UNAUTHORIZED</code></td><td>401</td><td>인증 헤더(<code>Authorization: Bearer</code>) 누락</td></tr>
+                <tr><td><code>AUTH_INVALID_CREDENTIALS</code></td><td>401</td><td>아이디·비밀번호 불일치 또는 삭제된 계정으로 로그인 시도</td></tr>
+                <tr><td><code>AUTH_ACCOUNT_NOT_ACTIVE</code></td><td>403</td><td><code>PENDING</code> 또는 <code>REJECTED</code> 상태 계정 로그인 차단</td></tr>
+                <tr><td><code>AUTH_ACCOUNT_REJECTED</code></td><td>403</td><td>가입 거절된 계정 접근 차단</td></tr>
+                <tr><td><code>AUTH_TOKEN_MISSING</code></td><td>401</td><td>Refresh Token 미전달 (body 또는 cookie 누락)</td></tr>
+                <tr><td><code>AUTH_TOKEN_INVALID</code></td><td>401</td><td>서명 위조·형식 오류·미존재 Access 또는 Refresh Token</td></tr>
+                <tr><td><code>AUTH_TOKEN_EXPIRED</code></td><td>401</td><td>만료된 Access 또는 Refresh Token (Access 만료 시 <code>/auth/refresh</code> 호출)</td></tr>
+                <tr><td><code>AUTH_TOKEN_REVOKED</code></td><td>401</td><td><code>tokenVersion</code> 불일치(비번 변경·전체 로그아웃 등)로 즉시 무효화됨</td></tr>
+                <tr><td><code>AUTH_TOKEN_REUSE_DETECTED</code></td><td>401</td><td>폐기된 Refresh Token 재사용 탐지 → 동일 <code>familyId</code> 전체 폐기, 재로그인 필수</td></tr>
+                <tr><td><code>AUTH_REFRESH_TOKEN_INVALID</code></td><td>401</td><td>유효하지 않은 Refresh Token</td></tr>
+                <tr><td><code>AUTH_REFRESH_TOKEN_EXPIRED</code></td><td>401</td><td>만료된 Refresh Token</td></tr>
+                <tr><td><code>AUTH_USER_INACTIVE</code></td><td>401</td><td>토큰 소유 사용자가 Soft Delete되었거나 비활성 상태로 전환됨</td></tr>
+                <tr><td><code>AUTH_FORBIDDEN</code></td><td>403</td><td>요청 API에 필요한 단위 권한 미보유</td></tr>
+                <tr><td><code>PASSWORD_CURRENT_INVALID</code></td><td>400 / 401</td><td>비밀번호 변경 시 현재 비밀번호 불일치</td></tr>
+                <tr><td><code>PASSWORD_RESET_TOKEN_INVALID</code></td><td>400</td><td>미존재·만료·이미 사용된 비밀번호 초기화 토큰</td></tr>
+                <tr><td><code>MAIL_DELIVERY_FAILED</code></td><td>502</td><td>사내 Mail HTTP API 호출 실패</td></tr>
+                <tr><td><code>USER_NOT_FOUND</code></td><td>404</td><td>대상 사용자가 존재하지 않거나 이미 Soft Delete됨</td></tr>
+                <tr><td><code>USER_ALREADY_EXISTS</code></td><td>409</td><td>이미 등록된 <code>userId</code></td></tr>
+                <tr><td><code>USER_INVALID_STATUS_TRANSITION</code></td><td>409</td><td>허용되지 않는 가입 상태 전이 (예: 이미 <code>ACTIVE</code>인 사용자 거절 시도)</td></tr>
+                <tr><td><code>USER_SELF_ACTION_FORBIDDEN</code></td><td>400</td><td>관리자 본인 계정 Soft Delete 차단</td></tr>
+                <tr><td><code>USER_SELF_ROLE_LOCKOUT</code></td><td>400</td><td>관리자 본인의 <code>SUPER_ADMIN</code> 역할 회수 차단</td></tr>
+                <tr><td><code>ROLE_NOT_FOUND</code></td><td>404</td><td>대상 역할 미존재 또는 Soft Delete됨</td></tr>
+                <tr><td><code>ROLE_ALREADY_EXISTS</code></td><td>409</td><td>이미 존재하는 역할 <code>code</code></td></tr>
+                <tr><td><code>ROLE_SYSTEM_PROTECTED</code></td><td>403</td><td><code>isSystem: true</code> 시스템 역할 삭제 차단</td></tr>
+                <tr><td><code>ROLE_IN_USE</code></td><td>409</td><td>활성 사용자에게 할당된 역할 삭제 차단 (<code>?force=true</code>로 강제 삭제 가능)</td></tr>
+                <tr><td><code>PERMISSION_SNAPSHOT_NOT_FOUND</code></td><td>404</td><td>DB에 초기 단위 권한 스냅샷 미존재 (<code>permissions:init</code> 실행 필요)</td></tr>
+                <tr><td><code>PERMISSION_INVALID_KEYS</code></td><td>400</td><td>DB 최신 스냅샷에 존재하지 않는 단위 권한 키 포함</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="operations">
+          <h2>운영 부트스트랩 CLI &amp; Redis 전환 요약</h2>
+          <div class="code-block">
+            <div class="code-header">
+              <span>초기 부트스트랩 · 단위 권한 Append · OpenAPI 문서 추출</span>
+              <button class="copy-btn" type="button">복사</button>
+            </div>
+            <pre><code># 1) 초기 단위 권한 스냅샷(v1) 생성 → 2) 시스템 역할 생성
+npm run permissions:init
+npm run seed:roles
+
+# 3) 복수 초기 계정 시딩 (사전 검증 --dry-run 후 실제 실행)
+cp seeds/users.example.json seeds/users.local.json
+npm run seed:users -- --file ./seeds/users.local.json --dry-run
+npm run seed:users -- --file ./seeds/users.local.json
+
+# 단위 권한 변경 시 새 스냅샷 append
+npm run permissions:append -- --note "신규 권한 추가 사유"
+
+# 코드의 Zod 스키마에서 GitHub Pages용 openapi.json 재생성
+npm run docs:openapi</code></pre>
+          </div>
+
+          <h3>RefreshTokenStore → Redis 전환 키 매핑</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>MongoDB 필드 (<code>refresh_tokens</code>)</th>
+                  <th>권장 Redis 구조</th>
+                  <th>용도</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><code>tokenId</code> (unique)</td><td><code>Hash rt:id:&lt;tokenId&gt;</code> + <code>PXAT</code></td><td>세션 메타·폐기 상태·자동 만료</td></tr>
+                <tr><td><code>tokenHash</code> (unique)</td><td><code>String rt:hash:&lt;tokenHash&gt; → &lt;tokenId&gt;</code></td><td>요청 토큰 해시 O(1) 조회</td></tr>
+                <tr><td><code>familyId</code></td><td><code>Set rt:family:&lt;familyId&gt;</code></td><td>Replay 탐지 시 패밀리 전체 폐기</td></tr>
+                <tr><td><code>userId</code> (<code>string</code>)</td><td><code>Set rt:user:&lt;userId&gt;</code></td><td>전체 로그아웃·비번 변경·삭제 시 일괄 폐기</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <footer class="footer">
+          <span>auth-framework · GitHub Pages API Documentation</span>
+          <span>
+            <a href="./reference.html">Interactive API Reference (Scalar)</a> ·
+            <a href="./openapi.json" target="_blank" rel="noopener">OpenAPI 3.1 JSON</a>
+          </span>
+        </footer>
+      </main>
+    </div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

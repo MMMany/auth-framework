@@ -16,7 +16,8 @@
     "permissions:init": "tsx src/scripts/permissions-init.ts",
     "permissions:append": "tsx src/scripts/permissions-append.ts",
     "seed:roles": "tsx src/scripts/seed-roles.ts",
-    "seed:users": "tsx src/scripts/seed-users.ts"
+    "seed:users": "tsx src/scripts/seed-users.ts",
+    "docs:openapi": "tsx src/scripts/export-openapi.ts"
   },
   "dependencies": {
     "@asteasolutions/zod-to-openapi": "^9.3.0",
