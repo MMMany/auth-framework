@@ -1,4 +1,5 @@
 import type { ErrorRequestHandler, RequestHandler } from 'express';
+import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import { ZodError } from 'zod';
 import type { AppEnv } from '../../config/env.js';
@@ -31,6 +32,34 @@ function isMalformedJsonError(err: unknown): boolean {
   );
 }
 
+function isPayloadTooLargeError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) {
+    return false;
+  }
+  const candidate = err as { type?: unknown; status?: unknown; statusCode?: unknown };
+  return (
+    candidate.type === 'entity.too.large' ||
+    candidate.status === 413 ||
+    candidate.statusCode === 413
+  );
+}
+
+function isTokenExpiredError(err: unknown): boolean {
+  return (
+    err instanceof jwt.TokenExpiredError ||
+    (err instanceof Error && err.name === 'TokenExpiredError')
+  );
+}
+
+function isJsonWebTokenError(err: unknown): boolean {
+  return (
+    err instanceof jwt.JsonWebTokenError ||
+    err instanceof jwt.NotBeforeError ||
+    (err instanceof Error &&
+      (err.name === 'JsonWebTokenError' || err.name === 'NotBeforeError'))
+  );
+}
+
 function isMongooseCastError(err: unknown): err is mongoose.Error.CastError {
   return err instanceof mongoose.Error.CastError || (err instanceof Error && err.name === 'CastError');
 }
@@ -55,7 +84,12 @@ export const notFoundHandler: RequestHandler = (req, _res, next) => {
 export function createErrorHandler(logger: AppLogger, _env: AppEnv): ErrorRequestHandler {
   const errorLogger = logger.child('error');
 
-  return (err, req, res, _next) => {
+  return (err, req, res, next) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+
     let statusCode = 500;
     let code: ErrorCode = ErrorCode.INTERNAL_SERVER_ERROR;
     let message = 'Internal server error';
@@ -71,10 +105,22 @@ export function createErrorHandler(logger: AppLogger, _env: AppEnv): ErrorReques
       code = ErrorCode.VALIDATION_ERROR;
       message = 'Request validation failed';
       details = formatZodIssues(err);
+    } else if (isPayloadTooLargeError(err)) {
+      statusCode = 413;
+      code = ErrorCode.VALIDATION_ERROR;
+      message = 'Request payload too large';
     } else if (isMalformedJsonError(err)) {
       statusCode = 400;
       code = ErrorCode.VALIDATION_ERROR;
       message = 'Malformed JSON request body';
+    } else if (isTokenExpiredError(err)) {
+      statusCode = 401;
+      code = ErrorCode.AUTH_TOKEN_EXPIRED;
+      message = 'Access token has expired';
+    } else if (isJsonWebTokenError(err)) {
+      statusCode = 401;
+      code = ErrorCode.AUTH_TOKEN_INVALID;
+      message = 'Invalid access token';
     } else if (isMongoDuplicateKeyError(err)) {
       statusCode = 409;
       code = ErrorCode.CONFLICT;

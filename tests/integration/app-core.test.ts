@@ -1,5 +1,6 @@
 import { Writable } from 'node:stream';
 import express from 'express';
+import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
@@ -136,6 +137,74 @@ describe('App core middleware, HTTP request logger & OpenAPI', () => {
     expect(httpLine).toContain('GET /api/v1/does-not-exist 404');
     expect(httpLine).toContain(res.headers['x-request-id']);
   });
+
+  it('attaches x-request-id, meta.requestId, and emits [W][http] log when malformed JSON is sent to createApp()', async () => {
+    const capture = createMemoryStream();
+    const env = makeTestEnv();
+    const logger = createLogger({
+      nodeEnv: 'production',
+      logLevel: 'debug',
+      stream: capture.stream,
+    });
+    const app = createApp({ env, logger });
+
+    const res = await request(app)
+      .post('/api/v1/any')
+      .set('Content-Type', 'application/json')
+      .send('{"broken":');
+
+    expect(res.status).toBe(400);
+    expect(res.headers['x-request-id']).toBeDefined();
+    expect(res.body).toMatchObject({
+      success: false,
+      error: {
+        code: ErrorCode.VALIDATION_ERROR,
+      },
+      meta: {
+        requestId: res.headers['x-request-id'],
+      },
+    });
+
+    const httpLine = capture.getLines().find((line) => line.includes('[W][http]'));
+    expect(httpLine).toBeDefined();
+    expect(httpLine).toContain('POST /api/v1/any 400');
+    expect(httpLine).toContain(res.headers['x-request-id']);
+  });
+
+  it('returns 413 VALIDATION_ERROR with requestId and [W][http] log when JSON payload exceeds 1mb limit on createApp()', async () => {
+    const capture = createMemoryStream();
+    const env = makeTestEnv();
+    const logger = createLogger({
+      nodeEnv: 'production',
+      logLevel: 'debug',
+      stream: capture.stream,
+    });
+    const app = createApp({ env, logger });
+    const oversizedPayload = JSON.stringify({ data: 'a'.repeat(1_100_000) });
+
+    const res = await request(app)
+      .post('/api/v1/any')
+      .set('Content-Type', 'application/json')
+      .send(oversizedPayload);
+
+    expect(res.status).toBe(413);
+    expect(res.headers['x-request-id']).toBeDefined();
+    expect(res.body).toMatchObject({
+      success: false,
+      error: {
+        code: ErrorCode.VALIDATION_ERROR,
+        message: 'Request payload too large',
+      },
+      meta: {
+        requestId: res.headers['x-request-id'],
+      },
+    });
+
+    const httpLine = capture.getLines().find((line) => line.includes('[W][http]'));
+    expect(httpLine).toBeDefined();
+    expect(httpLine).toContain('POST /api/v1/any 413');
+    expect(httpLine).toContain(res.headers['x-request-id']);
+  });
 });
 
 describe('validateRequest middleware', () => {
@@ -268,6 +337,18 @@ describe('errorHandler middleware', () => {
       throw new Error('Sensitive DB connection string leak');
     });
 
+    app.get('/err/jwt-expired', () => {
+      throw new jwt.TokenExpiredError('jwt expired', new Date());
+    });
+
+    app.get('/err/jwt-invalid', () => {
+      throw new jwt.JsonWebTokenError('invalid signature');
+    });
+
+    app.get('/err/jwt-nbf', () => {
+      throw new jwt.NotBeforeError('jwt not active', new Date());
+    });
+
     app.use(notFoundHandler);
     app.use(createErrorHandler(logger, env));
     return { app, capture };
@@ -376,5 +457,36 @@ describe('errorHandler middleware', () => {
     expect(res.body.error.stack).toBeUndefined();
     expect(capture.getOutput()).toContain('[E][error]');
     expect(capture.getOutput()).toContain('[E][http]');
+  });
+
+  it('formats JWT TokenExpiredError as 401 AUTH_TOKEN_EXPIRED and JsonWebTokenError/NotBeforeError as 401 AUTH_TOKEN_INVALID', async () => {
+    const { app } = createErrorTestApp('production');
+
+    const expiredRes = await request(app).get('/err/jwt-expired');
+    expect(expiredRes.status).toBe(401);
+    expect(expiredRes.body).toMatchObject({
+      success: false,
+      error: {
+        code: ErrorCode.AUTH_TOKEN_EXPIRED,
+      },
+    });
+
+    const invalidRes = await request(app).get('/err/jwt-invalid');
+    expect(invalidRes.status).toBe(401);
+    expect(invalidRes.body).toMatchObject({
+      success: false,
+      error: {
+        code: ErrorCode.AUTH_TOKEN_INVALID,
+      },
+    });
+
+    const nbfRes = await request(app).get('/err/jwt-nbf');
+    expect(nbfRes.status).toBe(401);
+    expect(nbfRes.body).toMatchObject({
+      success: false,
+      error: {
+        code: ErrorCode.AUTH_TOKEN_INVALID,
+      },
+    });
   });
 });
