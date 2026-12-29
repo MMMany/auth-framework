@@ -107,6 +107,14 @@ export function createAuthController(authService: AuthService, env: AppEnv): Aut
         const result = await authService.refresh(rawRefreshToken, extractSessionMetadata(req));
         sendSuccess(res, formatSessionResponse(result, res, env), 200);
       } catch (error) {
+        if (
+          env.REFRESH_TOKEN_TRANSPORT === 'cookie' &&
+          error instanceof AppError &&
+          error.statusCode === 401 &&
+          error.code !== ErrorCode.AUTH_TOKEN_MISSING
+        ) {
+          clearRefreshTokenCookie(res, env);
+        }
         next(error);
       }
     },

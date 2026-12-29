@@ -467,11 +467,68 @@ describe('Auth endpoints (/api/v1/auth)', () => {
       expect(clearedCookie).toContain('Path=/api/v1/auth');
       expect(clearedCookie).toMatch(/Expires=Thu, 01 Jan 1970 00:00:00 GMT|Max-Age=0/);
 
-      // Trying to refresh with the logged-out cookie fails
+      // Trying to refresh with the logged-out cookie fails and clears the cookie
       const postLogoutRefresh = await request(cookieApp)
         .post('/api/v1/auth/refresh')
         .set('Cookie', [cookiePair2]);
       expect(postLogoutRefresh.status).toBe(401);
+      const postLogoutClear = getSetCookies(postLogoutRefresh).find((c) =>
+        c.startsWith('corp_rt='),
+      );
+      expect(postLogoutClear).toBeDefined();
+      expect(postLogoutClear).toContain('Path=/api/v1/auth');
+      expect(postLogoutClear).toMatch(/Expires=Thu, 01 Jan 1970 00:00:00 GMT|Max-Age=0/);
+    });
+
+    it('clears refresh cookie on 401 AUTH_TOKEN_INVALID and AUTH_TOKEN_REUSE_DETECTED, but not on AUTH_TOKEN_MISSING', async () => {
+      await createActiveUser({ userId: 'cookie.fail', password: 'Password123' });
+
+      const cookieEnv = makeTestEnv({
+        REFRESH_TOKEN_TRANSPORT: 'cookie',
+        REFRESH_TOKEN_COOKIE_NAME: 'corp_rt',
+        COOKIE_SECURE: 'true',
+        COOKIE_SAME_SITE: 'strict',
+      });
+      const cookieApp = createApp({ env: cookieEnv, refreshTokenStore: store });
+
+      // Missing cookie -> 401 AUTH_TOKEN_MISSING without Set-Cookie clear header
+      const missingRes = await request(cookieApp).post('/api/v1/auth/refresh');
+      expect(missingRes.status).toBe(401);
+      expect(missingRes.body.error.code).toBe(ErrorCode.AUTH_TOKEN_MISSING);
+      expect(getSetCookies(missingRes)).toHaveLength(0);
+
+      // Invalid cookie -> 401 AUTH_TOKEN_INVALID and clears cookie
+      const invalidRes = await request(cookieApp)
+        .post('/api/v1/auth/refresh')
+        .set('Cookie', ['corp_rt=bogus-invalid-token']);
+      expect(invalidRes.status).toBe(401);
+      expect(invalidRes.body.error.code).toBe(ErrorCode.AUTH_TOKEN_INVALID);
+      const invalidCleared = getSetCookies(invalidRes).find((c) => c.startsWith('corp_rt='));
+      expect(invalidCleared).toBeDefined();
+      expect(invalidCleared).toContain('Path=/api/v1/auth');
+      expect(invalidCleared).toMatch(/Expires=Thu, 01 Jan 1970 00:00:00 GMT|Max-Age=0/);
+
+      // Reuse detected -> 401 AUTH_TOKEN_REUSE_DETECTED and clears cookie
+      const loginRes = await request(cookieApp).post('/api/v1/auth/login').send({
+        userId: 'cookie.fail',
+        password: 'Password123',
+      });
+      const cookiePair1 = extractCookiePair(getSetCookies(loginRes), 'corp_rt');
+
+      const rotateRes = await request(cookieApp)
+        .post('/api/v1/auth/refresh')
+        .set('Cookie', [cookiePair1]);
+      expect(rotateRes.status).toBe(200);
+
+      const replayRes = await request(cookieApp)
+        .post('/api/v1/auth/refresh')
+        .set('Cookie', [cookiePair1]);
+      expect(replayRes.status).toBe(401);
+      expect(replayRes.body.error.code).toBe(ErrorCode.AUTH_TOKEN_REUSE_DETECTED);
+      const replayCleared = getSetCookies(replayRes).find((c) => c.startsWith('corp_rt='));
+      expect(replayCleared).toBeDefined();
+      expect(replayCleared).toContain('Path=/api/v1/auth');
+      expect(replayCleared).toMatch(/Expires=Thu, 01 Jan 1970 00:00:00 GMT|Max-Age=0/);
     });
   });
 

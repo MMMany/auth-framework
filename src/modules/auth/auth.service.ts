@@ -11,6 +11,7 @@ import { resolveUserAuthContext } from './rbac.engine.js';
 import type { RefreshTokenStore } from './refresh-token.store.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const DUMMY_PASSWORD_HASH = `scrypt$16384$8$1$${'0'.repeat(32)}$${'0'.repeat(128)}`;
 
 export interface SessionMetadata {
   userAgent: string | null;
@@ -103,6 +104,7 @@ export class AuthService {
   async login(input: LoginBody, metadata: SessionMetadata): Promise<AuthSessionResult> {
     const user = await UserModel.findOne({ userId: input.userId }).lean().exec();
     if (!user || user.deletedAt !== null) {
+      await verifyPassword(input.password, DUMMY_PASSWORD_HASH);
       throw new AppError(401, ErrorCode.AUTH_INVALID_CREDENTIALS, 'Invalid credentials');
     }
 
@@ -177,7 +179,7 @@ export class AuthService {
     if (record.revokedAt !== null) {
       await this.refreshTokenStore.revokeFamily(record.familyId);
       this.logger.warn('Refresh token reuse detected; revoked entire family', {
-        userId: record.userId,
+        id: record.userId,
         familyId: record.familyId,
         tokenId: record.tokenId,
       });
@@ -214,7 +216,7 @@ export class AuthService {
       if (error instanceof AppError && error.code === ErrorCode.AUTH_TOKEN_REUSE_DETECTED) {
         await this.refreshTokenStore.revokeFamily(record.familyId);
         this.logger.warn('Concurrent refresh token reuse detected; revoked entire family', {
-          userId: record.userId,
+          id: record.userId,
           familyId: record.familyId,
           tokenId: record.tokenId,
         });
@@ -269,7 +271,7 @@ export class AuthService {
 
     await this.refreshTokenStore.revokeByTokenId(record.tokenId);
     this.logger.info('User logged out device session', {
-      userId: record.userId,
+      id: record.userId,
       tokenId: record.tokenId,
       familyId: record.familyId,
     });

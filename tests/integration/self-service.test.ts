@@ -231,4 +231,51 @@ describe('User self-service endpoints (/api/v1/users/me)', () => {
     expect(newMeRes.status).toBe(200);
     expect(newMeRes.body.data.userId).toBe('rotate.pw');
   });
+
+  it('PATCH /api/v1/users/me/password clears refresh cookie in cookie transport mode', async () => {
+    await UserModel.create({
+      userId: 'cookie.pw',
+      org: 'ENG',
+      partname: 'Backend',
+      passwordHash: await hashPassword('InitialPass1'),
+      status: 'ACTIVE',
+      roleIds: [],
+      tokenVersion: 0,
+    });
+
+    const cookieEnv = makeTestEnv({
+      REFRESH_TOKEN_TRANSPORT: 'cookie',
+      REFRESH_TOKEN_COOKIE_NAME: 'corp_rt',
+      COOKIE_SECURE: 'true',
+      COOKIE_SAME_SITE: 'strict',
+    });
+    const cookieApp = createApp({ env: cookieEnv, refreshTokenStore: new MongoRefreshTokenStore() });
+
+    const loginRes = await request(cookieApp).post('/api/v1/auth/login').send({
+      userId: 'cookie.pw',
+      password: 'InitialPass1',
+    });
+    expect(loginRes.status).toBe(200);
+    const accessToken: string = loginRes.body.data.accessToken;
+
+    const changeRes = await request(cookieApp)
+      .patch('/api/v1/users/me/password')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .send({
+        currentPassword: 'InitialPass1',
+        newPassword: 'UpdatedPass9',
+      });
+    expect(changeRes.status).toBe(200);
+
+    const rawSetCookie = changeRes.headers['set-cookie'];
+    const setCookies = Array.isArray(rawSetCookie)
+      ? rawSetCookie
+      : rawSetCookie
+        ? [rawSetCookie]
+        : [];
+    const clearedCookie = setCookies.find((c) => c.startsWith('corp_rt='));
+    expect(clearedCookie).toBeDefined();
+    expect(clearedCookie).toContain('Path=/api/v1/auth');
+    expect(clearedCookie).toMatch(/Expires=Thu, 01 Jan 1970 00:00:00 GMT|Max-Age=0/);
+  });
 });
