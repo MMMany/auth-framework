@@ -1,0 +1,65 @@
+import cookieParser from 'cookie-parser';
+import express, { type Express } from 'express';
+import helmet from 'helmet';
+import mongoose from 'mongoose';
+import type { AppEnv } from './config/env.js';
+import { createErrorHandler, notFoundHandler } from './shared/http/error-handler.js';
+import { requestIdMiddleware } from './shared/http/request-id.js';
+import { createRequestLoggerMiddleware } from './shared/http/request-logger.js';
+import { sendSuccess } from './shared/http/response.js';
+import { createLogger, type AppLogger } from './shared/logger/logger.js';
+import { mountSwagger } from './shared/openapi/registry.js';
+
+export interface AppDependencies {
+  env: AppEnv;
+  logger?: AppLogger;
+}
+
+type DatabaseStatus = 'disconnected' | 'connected' | 'connecting' | 'disconnecting';
+
+function getDatabaseStatus(readyState: number): DatabaseStatus {
+  switch (readyState) {
+    case 1:
+      return 'connected';
+    case 2:
+      return 'connecting';
+    case 3:
+      return 'disconnecting';
+    default:
+      return 'disconnected';
+  }
+}
+
+export function createApp(deps: AppDependencies): Express {
+  const { env } = deps;
+  const logger =
+    deps.logger ??
+    createLogger({
+      nodeEnv: env.NODE_ENV,
+      logLevel: env.LOG_LEVEL,
+    });
+
+  const app = express();
+
+  app.set('trust proxy', 1);
+  app.use(helmet());
+  app.use(express.json({ limit: '1mb' }));
+  app.use(cookieParser());
+  app.use(requestIdMiddleware);
+  app.use(createRequestLoggerMiddleware(logger));
+
+  app.get('/health', (_req, res) => {
+    sendSuccess(res, {
+      status: 'ok' as const,
+      database: getDatabaseStatus(mongoose.connection.readyState),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  mountSwagger(app, env);
+
+  app.use(notFoundHandler);
+  app.use(createErrorHandler(logger, env));
+
+  return app;
+}
