@@ -3,6 +3,10 @@ import express, { type Express } from 'express';
 import helmet from 'helmet';
 import mongoose from 'mongoose';
 import type { AppEnv } from './config/env.js';
+import { createAuthRouter } from './modules/auth/auth.routes.js';
+import { MongoRefreshTokenStore } from './modules/auth/mongo-refresh-token.store.js';
+import type { RefreshTokenStore } from './modules/auth/refresh-token.store.js';
+import { createUsersRouter } from './modules/users/users.routes.js';
 import { createErrorHandler, notFoundHandler } from './shared/http/error-handler.js';
 import { requestIdMiddleware } from './shared/http/request-id.js';
 import { createRequestLoggerMiddleware } from './shared/http/request-logger.js';
@@ -13,6 +17,7 @@ import { mountSwagger } from './shared/openapi/registry.js';
 export interface AppDependencies {
   env: AppEnv;
   logger?: AppLogger;
+  refreshTokenStore?: RefreshTokenStore;
 }
 
 type DatabaseStatus = 'disconnected' | 'connected' | 'connecting' | 'disconnecting';
@@ -38,6 +43,7 @@ export function createApp(deps: AppDependencies): Express {
       nodeEnv: env.NODE_ENV,
       logLevel: env.LOG_LEVEL,
     });
+  const refreshTokenStore = deps.refreshTokenStore ?? new MongoRefreshTokenStore();
 
   const app = express();
 
@@ -55,6 +61,9 @@ export function createApp(deps: AppDependencies): Express {
       timestamp: new Date().toISOString(),
     });
   });
+
+  app.use('/api/v1/auth', createAuthRouter({ env, refreshTokenStore, logger }));
+  app.use('/api/v1/users', createUsersRouter({ env, refreshTokenStore, logger }));
 
   mountSwagger(app, env);
 
