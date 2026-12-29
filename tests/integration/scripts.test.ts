@@ -1,3 +1,6 @@
+import os from 'node:os';
+import path from 'node:path';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from '../setup/mongo-memory.js';
 import {
@@ -18,7 +21,11 @@ import {
 import { initPermissionSnapshot } from '../../src/scripts/permissions-init.js';
 import { appendPermissionSnapshot } from '../../src/scripts/permissions-append.js';
 import { seedInitialRoles } from '../../src/scripts/seed-roles.js';
-import { seedInitialAdmin } from '../../src/scripts/seed-admin.js';
+import {
+  parseSeedUsersCliArgs,
+  parseSeedUsersFile,
+  seedUsers,
+} from '../../src/scripts/seed-users.js';
 
 const EXPECTED_INITIAL_KEYS = [
   'users:read',
@@ -217,55 +224,255 @@ describe('Permission registry, role presets & operational CLI scripts', () => {
     });
   });
 
-  describe('seedInitialAdmin', () => {
-    it('fails if SUPER_ADMIN role does not exist', async () => {
-      await expect(
-        seedInitialAdmin({
-          userId: 'admin',
-          password: 'AdminPassword1!',
-          org: 'HQ',
-          partname: 'Security',
-        }),
-      ).rejects.toThrow(/SUPER_ADMIN/);
-      expect(await UserModel.countDocuments()).toBe(0);
-    });
-
-    it('creates ACTIVE admin user with scrypt password hash and SUPER_ADMIN role, and skips idempotently if userId exists', async () => {
+  describe('seedUsers', () => {
+    it('fails fast with zero DB writes when any referenced roleCode does not exist or is soft-deleted', async () => {
       await initPermissionSnapshot(PERMISSION_CATALOG);
       await seedInitialRoles();
 
-      const superAdminRole = await RoleModel.findOne({ code: SYSTEM_ROLE_CODES.SUPER_ADMIN });
-      expect(superAdminRole).not.toBeNull();
+      const deletedRole = await RoleModel.create({
+        code: 'LEGACY_ROLE',
+        name: 'Legacy Role',
+        description: 'Soft deleted role',
+        permissionKeys: ['users:read'],
+        isSystem: false,
+        deletedAt: new Date(),
+      });
+      expect(deletedRole.deletedAt).not.toBeNull();
 
-      const first = await seedInitialAdmin({
-        userId: '  Admin.Root  ',
-        password: 'AdminPassword1!',
-        org: 'HQ',
-        partname: 'Security',
+      await expect(
+        seedUsers([
+          {
+            userId: 'valid.admin',
+            password: 'AdminPassword1!',
+            org: 'HQ',
+            partname: 'Security',
+            roleCodes: ['SUPER_ADMIN'],
+          },
+          {
+            userId: 'bad.role.user',
+            password: 'UserPassword1!',
+            org: 'ENG',
+            partname: 'Platform',
+            roleCodes: ['LEGACY_ROLE', 'NON_EXISTENT_ROLE'],
+          },
+        ]),
+      ).rejects.toThrow(/LEGACY_ROLE.*NON_EXISTENT_ROLE|NON_EXISTENT_ROLE.*LEGACY_ROLE/);
+
+      expect(await UserModel.countDocuments()).toBe(0);
+    });
+
+    it('fails fast with zero DB writes on duplicate userId in input or password/schema validation errors', async () => {
+      await initPermissionSnapshot(PERMISSION_CATALOG);
+      await seedInitialRoles();
+
+      await expect(
+        seedUsers([
+          {
+            userId: 'Dup.User',
+            password: 'ValidPassword1!',
+            org: 'HQ',
+            partname: 'Security',
+            roleCodes: ['SUPER_ADMIN'],
+          },
+          {
+            userId: 'dup.user',
+            password: 'ValidPassword2!',
+            org: 'ENG',
+            partname: 'Platform',
+            roleCodes: ['USER'],
+          },
+        ]),
+      ).rejects.toThrow(/duplicate.*dup\.user/i);
+
+      await expect(
+        seedUsers([
+          {
+            userId: 'valid.user',
+            password: 'ValidPassword1!',
+            org: 'HQ',
+            partname: 'Security',
+            roleCodes: ['SUPER_ADMIN'],
+          },
+          {
+            userId: 'weak.pass',
+            password: 'short',
+            org: 'ENG',
+            partname: 'Platform',
+            roleCodes: ['USER'],
+          },
+        ]),
+      ).rejects.toThrow(/password/i);
+
+      expect(await UserModel.countDocuments()).toBe(0);
+    });
+
+    it('creates multiple users with distinct roles and statuses, hashes passwords with scrypt, and skips existing or soft-deleted userIds idempotently', async () => {
+      await initPermissionSnapshot(PERMISSION_CATALOG);
+      await seedInitialRoles();
+
+      const customRole = await RoleModel.create({
+        code: 'AUDITOR',
+        name: 'Auditor',
+        description: 'Read-only auditor',
+        permissionKeys: ['users:read', 'roles:read'],
+        isSystem: false,
       });
 
-      expect(first.created).toBe(true);
-      expect(first.user.userId).toBe('admin.root');
-      expect(first.user.org).toBe('HQ');
-      expect(first.user.partname).toBe('Security');
-      expect(first.user.status).toBe('ACTIVE');
-      expect(first.user.passwordHash.startsWith('scrypt$')).toBe(true);
-      expect(await verifyPassword('AdminPassword1!', first.user.passwordHash)).toBe(true);
-      expect(first.user.roleIds.map((id) => id.toString())).toEqual([
+      const superAdminRole = await RoleModel.findOne({ code: SYSTEM_ROLE_CODES.SUPER_ADMIN });
+      const userRole = await RoleModel.findOne({ code: SYSTEM_ROLE_CODES.USER });
+      expect(superAdminRole).not.toBeNull();
+      expect(userRole).not.toBeNull();
+
+      // Pre-create a soft-deleted user to ensure permanent userId occupation is respected
+      await UserModel.create({
+        userId: 'retired.admin',
+        org: 'HQ',
+        partname: 'Old',
+        passwordHash: 'scrypt$16384$8$1$00000000000000000000000000000000$00',
+        status: 'ACTIVE',
+        deletedAt: new Date(),
+      });
+
+      const first = await seedUsers([
+        {
+          userId: '  Admin.One  ',
+          password: 'AdminPassword1!',
+          org: 'HQ',
+          partname: 'Security',
+          roleCodes: ['super_admin', 'SUPER_ADMIN'],
+        },
+        {
+          userId: 'auditor.one',
+          password: 'AuditorPassword1!',
+          org: 'Compliance',
+          partname: 'Audit',
+          roleCodes: ['AUDITOR', 'USER'],
+          status: 'PENDING',
+        },
+        {
+          userId: 'retired.admin',
+          password: 'NewPassword1!',
+          org: 'HQ',
+          partname: 'Security',
+          roleCodes: ['SUPER_ADMIN'],
+        },
+      ]);
+
+      expect(first.dryRun).toBe(false);
+      expect(first.created.map((u) => u.userId)).toEqual(['admin.one', 'auditor.one']);
+      expect(first.skipped).toEqual([
+        { userId: 'retired.admin', reason: 'SOFT_DELETED', status: 'ACTIVE' },
+      ]);
+
+      const adminDoc = await UserModel.findOne({ userId: 'admin.one' });
+      expect(adminDoc).not.toBeNull();
+      expect(adminDoc?.status).toBe('ACTIVE');
+      expect(adminDoc?.approvedAt).toBeInstanceOf(Date);
+      expect(adminDoc?.passwordHash.startsWith('scrypt$')).toBe(true);
+      expect(await verifyPassword('AdminPassword1!', adminDoc!.passwordHash)).toBe(true);
+      expect(adminDoc?.roleIds.map((id) => id.toString())).toEqual([
         superAdminRole!._id.toString(),
       ]);
 
-      const second = await seedInitialAdmin({
-        userId: 'admin.root',
-        password: 'DifferentPassword2!',
-        org: 'OtherOrg',
-        partname: 'OtherPart',
-      });
+      const auditorDoc = await UserModel.findOne({ userId: 'auditor.one' });
+      expect(auditorDoc).not.toBeNull();
+      expect(auditorDoc?.status).toBe('PENDING');
+      expect(auditorDoc?.approvedAt).toBeNull();
+      expect(auditorDoc?.roleIds.map((id) => id.toString()).sort()).toEqual(
+        [customRole._id.toString(), userRole!._id.toString()].sort(),
+      );
 
-      expect(second.created).toBe(false);
-      expect(second.user.org).toBe('HQ');
-      expect(await verifyPassword('AdminPassword1!', second.user.passwordHash)).toBe(true);
-      expect(await UserModel.countDocuments()).toBe(1);
+      // Re-run with modified fields for existing user + one new user
+      const second = await seedUsers([
+        {
+          userId: 'admin.one',
+          password: 'DifferentPassword2!',
+          org: 'OtherOrg',
+          partname: 'OtherPart',
+          roleCodes: ['USER'],
+        },
+        {
+          userId: 'ops.admin',
+          password: 'OpsPassword1!',
+          org: 'HQ',
+          partname: 'Operations',
+          roleCodes: ['SUPER_ADMIN'],
+        },
+      ]);
+
+      expect(second.created.map((u) => u.userId)).toEqual(['ops.admin']);
+      expect(second.skipped).toEqual([
+        { userId: 'admin.one', reason: 'ALREADY_EXISTS', status: 'ACTIVE' },
+      ]);
+
+      // Verify existing user was NOT modified
+      const preservedAdmin = await UserModel.findOne({ userId: 'admin.one' });
+      expect(preservedAdmin?.org).toBe('HQ');
+      expect(await verifyPassword('AdminPassword1!', preservedAdmin!.passwordHash)).toBe(true);
+      expect(await UserModel.countDocuments()).toBe(4);
+    });
+
+    it('supports dryRun mode without writing any users to MongoDB', async () => {
+      await initPermissionSnapshot(PERMISSION_CATALOG);
+      await seedInitialRoles();
+
+      const preview = await seedUsers(
+        [
+          {
+            userId: 'dry.admin',
+            password: 'DryPassword1!',
+            org: 'HQ',
+            partname: 'Security',
+            roleCodes: ['SUPER_ADMIN'],
+          },
+        ],
+        { dryRun: true },
+      );
+
+      expect(preview.dryRun).toBe(true);
+      expect(preview.created).toHaveLength(1);
+      expect(preview.created[0]?.userId).toBe('dry.admin');
+      expect(preview.skipped).toHaveLength(0);
+      expect(await UserModel.countDocuments()).toBe(0);
+    });
+
+    it('parses CLI args (--file, --file=, --dry-run, SEED_USERS_FILE fallback) and JSON seed files', async () => {
+      expect(parseSeedUsersCliArgs(['--file', './seeds/local.json', '--dry-run'], {})).toEqual({
+        filePath: './seeds/local.json',
+        dryRun: true,
+      });
+      expect(parseSeedUsersCliArgs(['--file=./seeds/a.json'], {})).toEqual({
+        filePath: './seeds/a.json',
+        dryRun: false,
+      });
+      expect(parseSeedUsersCliArgs([], { SEED_USERS_FILE: './seeds/from-env.json' })).toEqual({
+        filePath: './seeds/from-env.json',
+        dryRun: false,
+      });
+      expect(() => parseSeedUsersCliArgs([], {})).toThrow(/SEED_USERS_FILE|--file/);
+
+      const tempDir = await mkdtemp(path.join(os.tmpdir(), 'seed-users-test-'));
+      try {
+        const jsonPath = path.join(tempDir, 'users.json');
+        await writeFile(
+          jsonPath,
+          JSON.stringify([
+            {
+              userId: 'file.admin',
+              password: 'FilePassword1!',
+              org: 'HQ',
+              partname: 'Security',
+              roleCodes: ['SUPER_ADMIN'],
+            },
+          ]),
+          'utf-8',
+        );
+        const parsed = await parseSeedUsersFile(jsonPath);
+        expect(parsed).toHaveLength(1);
+        expect(parsed[0]?.userId).toBe('file.admin');
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
     });
   });
 });

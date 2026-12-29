@@ -1,0 +1,24 @@
+[
+  {
+    "userId": "admin",
+    "password": "ChangeMeAdmin123!",
+    "org": "HQ",
+    "partname": "Security",
+    "roleCodes": ["SUPER_ADMIN"],
+    "status": "ACTIVE"
+  },
+  {
+    "userId": "ops.admin",
+    "password": "ChangeMeOps123!",
+    "org": "HQ",
+    "partname": "Operations",
+    "roleCodes": ["SUPER_ADMIN"]
+  },
+  {
+    "userId": "sample.user",
+    "password": "ChangeMeUser123!",
+    "org": "ENG",
+    "partname": "Platform",
+    "roleCodes": ["USER"]
+  }
+]

@@ -6,7 +6,7 @@ import { MongoRefreshTokenStore } from '../../src/modules/auth/mongo-refresh-tok
 import { PERMISSION_CATALOG } from '../../src/modules/permissions/permissions.registry.js';
 import { appendPermissionSnapshot } from '../../src/scripts/permissions-append.js';
 import { initPermissionSnapshot } from '../../src/scripts/permissions-init.js';
-import { seedInitialAdmin } from '../../src/scripts/seed-admin.js';
+import { seedUsers } from '../../src/scripts/seed-users.js';
 import { seedInitialRoles } from '../../src/scripts/seed-roles.js';
 import { ErrorCode } from '../../src/shared/errors/app-error.js';
 import type { MailMessage, MailProvider } from '../../src/shared/mail/mail-provider.js';
@@ -74,7 +74,7 @@ describe('End-to-end Auth & RBAC workflow', () => {
   });
 
   it('executes the complete bootstrap -> RBAC -> approval -> snapshot evolution -> password reset -> soft delete -> OpenAPI lifecycle', async () => {
-    // 1. Bootstrap scripts: permissions:init -> seed:roles -> seed:admin
+    // 1. Bootstrap scripts: permissions:init -> seed:roles -> seed:users
     const initRes = await initPermissionSnapshot(PERMISSION_CATALOG);
     expect(initRes.created).toBe(true);
     expect(initRes.snapshot.version).toBe(1);
@@ -83,14 +83,24 @@ describe('End-to-end Auth & RBAC workflow', () => {
     expect(seedRolesRes.snapshotVersion).toBe(1);
     expect(seedRolesRes.created.map((role) => role.code).sort()).toEqual(['SUPER_ADMIN', 'USER']);
 
-    const seedAdminRes = await seedInitialAdmin({
-      userId: 'root.admin',
-      password: 'RootAdminPassword1!',
-      org: 'HQ',
-      partname: 'Security',
-    });
-    expect(seedAdminRes.created).toBe(true);
-    expect(seedAdminRes.user.status).toBe('ACTIVE');
+    const seedUsersRes = await seedUsers([
+      {
+        userId: 'root.admin',
+        password: 'RootAdminPassword1!',
+        org: 'HQ',
+        partname: 'Security',
+        roleCodes: ['SUPER_ADMIN'],
+      },
+      {
+        userId: 'ops.admin',
+        password: 'OpsAdminPassword1!',
+        org: 'HQ',
+        partname: 'Operations',
+        roleCodes: ['SUPER_ADMIN'],
+      },
+    ]);
+    expect(seedUsersRes.created.map((u) => u.userId)).toEqual(['root.admin', 'ops.admin']);
+    expect(seedUsersRes.created[0]?.status).toBe('ACTIVE');
 
     // 2. Admin login -> inspect v1 permissions -> create custom role USER_VIEWER
     const adminLoginRes = await request(app).post('/api/v1/auth/login').send({
@@ -195,7 +205,7 @@ describe('End-to-end Auth & RBAC workflow', () => {
       .get('/api/v1/users')
       .set('Authorization', `Bearer ${oldUserAccessToken}`);
     expect(listUsersRes.status).toBe(200);
-    expect(listUsersRes.body.meta.total).toBe(2);
+    expect(listUsersRes.body.meta.total).toBe(3);
 
     const forbiddenCreateRoleRes = await request(app)
       .post('/api/v1/roles')

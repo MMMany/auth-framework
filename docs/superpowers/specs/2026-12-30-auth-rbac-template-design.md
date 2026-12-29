@@ -239,7 +239,7 @@ export interface RefreshTokenStore {
 | `permissions:init` | `src/scripts/permissions-init.ts` | `permission_snapshots`가 비어 있을 때만 코드 레지스트리 기준 `version: 1` 스냅샷 생성 (이미 존재하면 idempotent 안내 후 종료) |
 | `permissions:append` | `src/scripts/permissions-append.ts` | 최신 스냅샷과 코드 레지스트리 checksum 비교 → 변경 사항이 있을 때만 `version + 1` 불변 스냅샷 append (`--note "..."` 지원, 변경 없으면 no-op 종료) |
 | `seed:roles` | `src/scripts/seed-roles.ts` | 최신 DB 스냅샷 존재 여부 및 프리셋 권한 키 유효성 검증 후 `SUPER_ADMIN`, `USER` 초기 역할 upsert(기존 역할 보존, 미존재 역할만 생성) |
-| `seed:admin` | `src/scripts/seed-admin.ts` | `SEED_ADMIN_USER_ID`, `SEED_ADMIN_PASSWORD`, `SEED_ADMIN_ORG`, `SEED_ADMIN_PARTNAME` env 기반으로 `ACTIVE` 상태의 초기 `SUPER_ADMIN` 계정 생성(이미 존재 시 idempotent 스킵) |
+| `seed:users` | `src/scripts/seed-users.ts` | JSON 파일(`--file <path>` 또는 `SEED_USERS_FILE` env) 기반 복수 계정 시딩(`userId`, `password`, `org`, `partname`, `roleCodes`, `status?`). 전체 스키마·중복·DB 활성 역할 사전 검증(Fail-fast), `--dry-run` 지원, 기존/Soft 삭제 `userId` 멱등 스킵 |
 
 ---
 
@@ -392,7 +392,9 @@ auth-framework/
 │       ├── permissions-init.ts
 │       ├── permissions-append.ts
 │       ├── seed-roles.ts
-│       └── seed-admin.ts
+│       └── seed-users.ts
+├── seeds/
+│   └── users.example.json           # 복수 계정 시딩 예시 (seeds/*.json 은 .gitignore 제외)
 └── tests/
     ├── setup/
     │   └── mongo-memory.ts          # mongodb-memory-server 테스트 헬퍼

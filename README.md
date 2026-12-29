@@ -31,16 +31,25 @@ npm install
 cp .env.example .env
 ```
 
-2. `.env`에서 최소한 `MONGODB_URI`, `JWT_ACCESS_SECRET`(32자 이상), `MAIL_FIXED_DOMAIN`, `SEED_ADMIN_*` 값을 환경에 맞게 수정합니다.
-3. MongoDB가 실행 중인 상태에서 초기 부트스트랩 스크립트를 순서대로 실행합니다:
+2. `.env`에서 최소한 `MONGODB_URI`, `JWT_ACCESS_SECRET`(32자 이상), `MAIL_FIXED_DOMAIN` 값을 환경에 맞게 수정합니다.
+3. 예시 시드 파일을 복사해 초기 계정(복수 관리자 및 일반 계정)을 정의합니다 (`seeds/*.json`은 `.gitignore`에 의해 Git 커밋에서 자동 제외됩니다):
+
+```bash
+cp seeds/users.example.json seeds/users.local.json
+# seeds/users.local.json 의 userId, password, org, partname, roleCodes 를 환경에 맞게 수정하세요.
+```
+
+4. MongoDB가 실행 중인 상태에서 초기 부트스트랩 스크립트를 순서대로 실행합니다:
 
 ```bash
 npm run permissions:init
 npm run seed:roles
-npm run seed:admin
+npm run seed:users -- --file ./seeds/users.local.json
 ```
 
-4. 개발 서버 실행:
+*(운영 반영 전 `--dry-run` 플래그를 추가하면 DB 쓰기 없이 전체 검증과 생성/스킵 예정 건수만 사전 점검할 수 있습니다.)*
+
+5. 개발 서버 실행:
 
 ```bash
 npm run dev
@@ -54,7 +63,8 @@ npm run dev
 
 ```bash
 cp .env.example .env
-# .env 파일의 JWT_ACCESS_SECRET, MAIL_FIXED_DOMAIN, SEED_ADMIN_* 등을 수정하세요.
+cp seeds/users.example.json seeds/users.local.json
+# .env 파일의 JWT_ACCESS_SECRET, MAIL_FIXED_DOMAIN 및 seeds/users.local.json 을 수정하세요.
 docker compose up -d --build
 ```
 
@@ -63,7 +73,9 @@ docker compose up -d --build
 ```bash
 docker compose exec api node dist/scripts/permissions-init.js
 docker compose exec api node dist/scripts/seed-roles.js
-docker compose exec api node dist/scripts/seed-admin.js
+docker compose cp seeds/users.local.json api:/tmp/users.seed.json
+docker compose exec api node dist/scripts/seed-users.js --file /tmp/users.seed.json
+docker compose exec api rm -f /tmp/users.seed.json
 ```
 
 - Nginx 엔트리포인트: `http://localhost/health`, `http://localhost/api/v1/...`, `http://localhost/api-docs`
@@ -79,7 +91,7 @@ docker compose exec api node dist/scripts/seed-admin.js
 |---|---|---|---|
 | 1 | `npm run permissions:init` | `node dist/scripts/permissions-init.js` | `permission_snapshots`가 비어 있을 때 `version: 1` 초기 스냅샷 생성 (이미 존재 시 스킵) |
 | 2 | `npm run seed:roles` | `node dist/scripts/seed-roles.js` | 최신 DB 스냅샷 검증 후 시스템 역할 `SUPER_ADMIN`, `USER` 생성 (기존 역할 보존) |
-| 3 | `npm run seed:admin` | `node dist/scripts/seed-admin.js` | `SEED_ADMIN_USER_ID`, `SEED_ADMIN_PASSWORD`, `SEED_ADMIN_ORG`, `SEED_ADMIN_PARTNAME` 기반 `ACTIVE` 관리자 생성 (이미 존재 시 스킵) |
+| 3 | `npm run seed:users -- --file <path>` | `node dist/scripts/seed-users.js --file <path>` | JSON 파일(`--file` 또는 `SEED_USERS_FILE` env) 기반 복수 계정 시딩 — 전체 사전 검증(Fail-fast), `--dry-run` 지원, 기존/Soft 삭제 `userId` 멱등 스킵 |
 
 ---
 

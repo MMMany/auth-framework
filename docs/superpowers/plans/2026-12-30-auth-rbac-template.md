@@ -68,7 +68,7 @@
 
 - [ ] **Step 1: 프로젝트 설정 파일 작성 및 의존성 설치**
 
-`package.json`(ESM `"type": "module"`, scripts: `dev`, `build`, `start`, `typecheck`, `test`, `test:watch`, `permissions:init`, `permissions:append`, `seed:roles`, `seed:admin`), `tsconfig.json`(`strict: true`, `module: "NodeNext"`, `moduleResolution: "NodeNext"`, `target: "ES2023"`), `vitest.config.ts`, `.gitignore`를 생성하고 패키지를 설치한다.
+`package.json`(ESM `"type": "module"`, scripts: `dev`, `build`, `start`, `typecheck`, `test`, `test:watch`, `permissions:init`, `permissions:append`, `seed:roles`, `seed:users`), `tsconfig.json`(`strict: true`, `module: "NodeNext"`, `moduleResolution: "NodeNext"`, `target: "ES2023"`), `vitest.config.ts`, `.gitignore`를 생성하고 패키지를 설치한다.
 
 Run: `npm install express mongoose zod@^4 jsonwebtoken helmet dotenv cookie-parser winston swagger-ui-express @asteasolutions/zod-to-openapi@^8 && npm install -D typescript tsx @types/node @types/express @types/jsonwebtoken @types/cookie-parser @types/swagger-ui-express vitest supertest @types/supertest mongodb-memory-server`
 Expected: peer dependency 충돌 없이 설치 성공 및 `package-lock.json` 생성 (만약 `@asteasolutions/zod-to-openapi` 최신 버전이 Zod v3을 요구하면 `zod@^3` + `@asteasolutions/zod-to-openapi@^7` 조합으로 통일)
@@ -287,7 +287,8 @@ git add src/modules tests/integration && git commit -m "feat: add Mongoose model
 - Create: `src/scripts/permissions-init.ts`
 - Create: `src/scripts/permissions-append.ts`
 - Create: `src/scripts/seed-roles.ts`
-- Create: `src/scripts/seed-admin.ts`
+- Create: `src/scripts/seed-users.ts`
+- Create: `seeds/users.example.json`
 - Test: `tests/integration/scripts.test.ts`
 
 **Interfaces:**
@@ -295,7 +296,7 @@ git add src/modules tests/integration && git commit -m "feat: add Mongoose model
 - Produces:
   - `PERMISSION_CATALOG: readonly PermissionItem[]`, `computePermissionsChecksum(items: readonly PermissionItem[]): string` (`src/modules/permissions/permissions.registry.ts`)
   - `INITIAL_ROLE_PRESETS`, `SYSTEM_ROLE_CODES` (`SUPER_ADMIN`, `USER`) (`src/modules/roles/roles.presets.ts`)
-  - 실행 가능한 함수형 엔트리포인트: `initPermissionSnapshot(items?)`, `appendPermissionSnapshot(items?, note?)`, `seedInitialRoles()`, `seedInitialAdmin(config)` (테스트와 CLI에서 동일 함수 호출)
+  - 실행 가능한 함수형 엔트리포인트: `initPermissionSnapshot(items?)`, `appendPermissionSnapshot(items?, note?)`, `seedInitialRoles()`, `seedUsers(rawUsers, options?)`, `parseSeedUsersFile(filePath)`, `parseSeedUsersCliArgs(argv, rawEnv?)` (테스트와 CLI에서 동일 함수 호출)
 
 - [ ] **Step 1: 스크립트 핵심 동작 및 멱등성·중복 append 방지 테스트 작성**
 
@@ -324,17 +325,22 @@ describe('Permission snapshot & seeding scripts', () => {
     expect(await PermissionSnapshotModel.countDocuments()).toBe(2);
   });
 
-  it('seedInitialRoles fails without permission snapshot, succeeds after init, and seedInitialAdmin is idempotent', async () => {
+  it('seedInitialRoles fails without permission snapshot, succeeds after init, and seedUsers supports multi-user seeding with fail-fast validation and dry-run', async () => {
     await expect(seedInitialRoles()).rejects.toThrow();
     await initPermissionSnapshot(PERMISSION_CATALOG);
     await seedInitialRoles();
     expect(await RoleModel.findOne({ code: 'SUPER_ADMIN', isSystem: true })).not.toBeNull();
     expect(await RoleModel.findOne({ code: 'USER', isSystem: true })).not.toBeNull();
 
-    const admin1 = await seedInitialAdmin({ userId: 'admin', password: 'AdminPassword1!', org: 'HQ', partname: 'Security' });
-    const admin2 = await seedInitialAdmin({ userId: 'admin', password: 'AdminPassword1!', org: 'HQ', partname: 'Security' });
-    expect(admin1.created).toBe(true);
-    expect(admin2.created).toBe(false);
+    const first = await seedUsers([
+      { userId: 'admin', password: 'AdminPassword1!', org: 'HQ', partname: 'Security', roleCodes: ['SUPER_ADMIN'] },
+      { userId: 'ops.admin', password: 'OpsPassword1!', org: 'HQ', partname: 'Operations', roleCodes: ['SUPER_ADMIN'] },
+    ]);
+    const second = await seedUsers([
+      { userId: 'admin', password: 'AdminPassword1!', org: 'HQ', partname: 'Security', roleCodes: ['SUPER_ADMIN'] },
+    ]);
+    expect(first.created).toHaveLength(2);
+    expect(second.skipped).toHaveLength(1);
   });
 });
 ```
@@ -350,7 +356,7 @@ Expected: FAIL
 - `permissions-init.ts`: 스냅샷 미존재 시 `version: 1` 삽입. 직접 CLI 실행 시(`import.meta.url` 가드) DB 연결/해제 및 `logger.child('script')` 로깅 처리.
 - `permissions-append.ts`: 최신 스냅샷 미존재 시 에러 안내, checksum 동일 시 no-op, 변경 시 `version: latest.version + 1` 불변 문서 삽입(`--note` 인자 지원, `logger.child('script')` 사용).
 - `seed-roles.ts`: DB 최신 스냅샷 조회 후 프리셋의 모든 `permissionKeys`가 최신 스냅샷에 존재하는지 검증하고 `SUPER_ADMIN`, `USER` 생성(이미 존재하는 `code`는 보존, `logger.child('script')` 사용).
-- `seed-admin.ts`: `SUPER_ADMIN` 역할 조회 후 `ACTIVE` 상태 관리자 계정 생성(이미 `userId` 존재 시 스킵, `logger.child('script')` 사용).
+- `seed-users.ts`: JSON 파일(`--file <path>` 또는 `SEED_USERS_FILE` env) 기반 복수 계정 시딩 — 전체 스키마·중복 `userId`·DB 활성 `roleCodes` 사전 검증(Fail-fast), `--dry-run` 지원, 기존/Soft 삭제 `userId` 멱등 스킵(`logger.child('script')` 사용).
 
 - [ ] **Step 4: 테스트 통과 확인**
 
@@ -811,7 +817,7 @@ git add src/modules/permissions src/modules/roles src/app.ts tests/integration/a
 
 - [ ] **Step 1: 종단간(E2E) 시나리오 테스트 작성**
 
-`permissions:init` → `seed:roles` → `seed:admin` → 관리자 로그인 → 커스텀 역할 생성 → 일반 사용자 회원가입 요청 → 관리자 가입 승인 + 커스텀 역할 부여 → 일반 사용자 로그인·프로필 조회·권한 기반 API 호출 → `permissions:append`로 신규 스냅샷 v2 추가 → 역할 수정 → 이메일 비밀번호 초기화 요청/확정 → 기존 토큰 무효화 확인 → 관리자 사용자 Soft Delete → OpenAPI 스펙 검증까지 전체 라이프사이클을 하나의 E2E 테스트로 검증한다.
+`permissions:init` → `seed:roles` → `seed:users` → 관리자 로그인 → 커스텀 역할 생성 → 일반 사용자 회원가입 요청 → 관리자 가입 승인 + 커스텀 역할 부여 → 일반 사용자 로그인·프로필 조회·권한 기반 API 호출 → `permissions:append`로 신규 스냅샷 v2 추가 → 역할 수정 → 이메일 비밀번호 초기화 요청/확정 → 기존 토큰 무효화 확인 → 관리자 사용자 Soft Delete → OpenAPI 스펙 검증까지 전체 라이프사이클을 하나의 E2E 테스트로 검증한다.
 
 - [ ] **Step 2: 테스트 실행 (아직 E2E 파일 완성 전/초기 확인)**
 
@@ -824,7 +830,7 @@ Expected: PASS (또는 누락된 연동 지점 즉시 발견)
 - `Dockerfile`: Node 24 multi-stage build (`npm ci` → `npm run build` → production slim stage).
 - `docker-compose.yml`: `mongodb`, `api`(`TZ: Asia/Seoul` 포함), `nginx` 서비스 및 healthcheck.
 - `.env.example`: `env.ts`의 모든 키(`NODE_ENV=development|test|stage|production`, `LOG_LEVEL`, `TZ=Asia/Seoul` 포함)와 설명 주석 포함.
-- `README.md`: 빠른 시작, 초기 스크립트 실행 순서(`permissions:init` → `seed:roles` → `seed:admin`), 단위 권한 변경 시 `permissions:append` 운영 절차, `RefreshTokenStore`의 Redis 전환 가이드, `HttpMailApiProvider` 사내 메일 API 매핑 가이드, `REFRESH_TOKEN_TRANSPORT`(`body`/`cookie`) 및 `winston` 로거 포맷(`NODE_ENV`/`LOG_LEVEL`) 설정법 정리.
+- `README.md`: 빠른 시작, 초기 스크립트 실행 순서(`permissions:init` → `seed:roles` → `seed:users`), 단위 권한 변경 시 `permissions:append` 운영 절차, `RefreshTokenStore`의 Redis 전환 가이드, `HttpMailApiProvider` 사내 메일 API 매핑 가이드, `REFRESH_TOKEN_TRANSPORT`(`body`/`cookie`) 및 `winston` 로거 포맷(`NODE_ENV`/`LOG_LEVEL`) 설정법 정리.
 
 - [ ] **Step 4: 전체 빌드, 타입체크, 전체 테스트 스위트 실행**
 

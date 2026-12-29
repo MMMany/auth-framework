@@ -2,6 +2,8 @@ node_modules/
 dist/
 .env
 .env.local
+seeds/*.json
+!seeds/*.example.json
 coverage/
 *.log
 .DS_Store

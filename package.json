@@ -16,7 +16,7 @@
     "permissions:init": "tsx src/scripts/permissions-init.ts",
     "permissions:append": "tsx src/scripts/permissions-append.ts",
     "seed:roles": "tsx src/scripts/seed-roles.ts",
-    "seed:admin": "tsx src/scripts/seed-admin.ts"
+    "seed:users": "tsx src/scripts/seed-users.ts"
   },
   "dependencies": {
     "@asteasolutions/zod-to-openapi": "^9.3.0",
@@ -42,5 +42,10 @@
     "tsx": "^4.23.18",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
+  },
+  "allowScripts": {
+    "@scarf/scarf@1.4.0": true,
+    "esbuild@0.28.2": true,
+    "mongodb-memory-server@12.1.0": true
   }
 }
