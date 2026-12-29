@@ -12,12 +12,14 @@ import { requestIdMiddleware } from './shared/http/request-id.js';
 import { createRequestLoggerMiddleware } from './shared/http/request-logger.js';
 import { sendSuccess } from './shared/http/response.js';
 import { createLogger, type AppLogger } from './shared/logger/logger.js';
+import { createMailProvider, type MailProvider } from './shared/mail/mail-provider.js';
 import { mountSwagger } from './shared/openapi/registry.js';
 
 export interface AppDependencies {
   env: AppEnv;
   logger?: AppLogger;
   refreshTokenStore?: RefreshTokenStore;
+  mailProvider?: MailProvider;
 }
 
 type DatabaseStatus = 'disconnected' | 'connected' | 'connecting' | 'disconnecting';
@@ -44,6 +46,7 @@ export function createApp(deps: AppDependencies): Express {
       logLevel: env.LOG_LEVEL,
     });
   const refreshTokenStore = deps.refreshTokenStore ?? new MongoRefreshTokenStore();
+  const mailProvider = deps.mailProvider ?? createMailProvider(env, logger);
 
   const app = express();
 
@@ -62,7 +65,7 @@ export function createApp(deps: AppDependencies): Express {
     });
   });
 
-  app.use('/api/v1/auth', createAuthRouter({ env, refreshTokenStore, logger }));
+  app.use('/api/v1/auth', createAuthRouter({ env, refreshTokenStore, mailProvider, logger }));
   app.use('/api/v1/users', createUsersRouter({ env, refreshTokenStore, logger }));
 
   mountSwagger(app, env);

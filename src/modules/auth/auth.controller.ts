@@ -2,8 +2,15 @@ import type { CookieOptions, Request, RequestHandler, Response } from 'express';
 import type { AppEnv } from '../../config/env.js';
 import { AppError, ErrorCode } from '../../shared/errors/app-error.js';
 import { sendSuccess } from '../../shared/http/response.js';
-import type { LoginBody, RefreshBody, SignupBody } from './auth.schema.js';
+import type {
+  LoginBody,
+  PasswordResetConfirmBody,
+  PasswordResetRequestBody,
+  RefreshBody,
+  SignupBody,
+} from './auth.schema.js';
 import type { AuthService, AuthSessionResult, SessionMetadata } from './auth.service.js';
+import type { PasswordResetService } from './password-reset.service.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 export const REFRESH_TOKEN_COOKIE_PATH = '/api/v1/auth';
@@ -74,9 +81,15 @@ export interface AuthController {
   refresh: RequestHandler;
   logout: RequestHandler;
   logoutAll: RequestHandler;
+  requestPasswordReset: RequestHandler;
+  confirmPasswordReset: RequestHandler;
 }
 
-export function createAuthController(authService: AuthService, env: AppEnv): AuthController {
+export function createAuthController(
+  authService: AuthService,
+  passwordResetService: PasswordResetService,
+  env: AppEnv,
+): AuthController {
   return {
     signup: async (req, res, next) => {
       try {
@@ -147,6 +160,31 @@ export function createAuthController(authService: AuthService, env: AppEnv): Aut
         }
 
         sendSuccess(res, { loggedOutAll: true as const }, 200);
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    requestPasswordReset: async (req, res, next) => {
+      try {
+        const body = req.body as PasswordResetRequestBody;
+        const result = await passwordResetService.requestReset(body.userId);
+        sendSuccess(res, result, 200);
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    confirmPasswordReset: async (req, res, next) => {
+      try {
+        const body = req.body as PasswordResetConfirmBody;
+        const result = await passwordResetService.confirmReset(body.token, body.newPassword);
+
+        if (env.REFRESH_TOKEN_TRANSPORT === 'cookie') {
+          clearRefreshTokenCookie(res, env);
+        }
+
+        sendSuccess(res, result, 200);
       } catch (error) {
         next(error);
       }

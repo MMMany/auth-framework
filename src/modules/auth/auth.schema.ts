@@ -60,10 +60,25 @@ export const LogoutBodySchema = z
   })
   .openapi('LogoutRequest');
 
+export const PasswordResetRequestBodySchema = z
+  .object({
+    userId: z.string().trim().toLowerCase().min(1, 'userId is required'),
+  })
+  .openapi('PasswordResetRequest');
+
+export const PasswordResetConfirmBodySchema = z
+  .object({
+    token: z.string().trim().min(1, 'token is required'),
+    newPassword: PasswordSchema,
+  })
+  .openapi('PasswordResetConfirmRequest');
+
 export type SignupBody = z.infer<typeof SignupBodySchema>;
 export type LoginBody = z.infer<typeof LoginBodySchema>;
 export type RefreshBody = z.infer<typeof RefreshBodySchema>;
 export type LogoutBody = z.infer<typeof LogoutBodySchema>;
+export type PasswordResetRequestBody = z.infer<typeof PasswordResetRequestBodySchema>;
+export type PasswordResetConfirmBody = z.infer<typeof PasswordResetConfirmBodySchema>;
 
 const ResponseMetaSchema = z.object({
   requestId: z.string().optional(),
@@ -142,6 +157,26 @@ const LogoutAllResponseSchema = z
     meta: ResponseMetaSchema,
   })
   .openapi('LogoutAllResponse');
+
+const PasswordResetRequestResponseSchema = z
+  .object({
+    success: z.literal(true),
+    data: z.object({
+      message: z.string(),
+    }),
+    meta: ResponseMetaSchema,
+  })
+  .openapi('PasswordResetRequestResponse');
+
+const PasswordResetConfirmResponseSchema = z
+  .object({
+    success: z.literal(true),
+    data: z.object({
+      reset: z.literal(true),
+    }),
+    meta: ResponseMetaSchema,
+  })
+  .openapi('PasswordResetConfirmResponse');
 
 openApiRegistry.registerPath({
   method: 'post',
@@ -317,6 +352,96 @@ openApiRegistry.registerPath({
     },
     401: {
       description: 'Unauthorized',
+      content: {
+        'application/json': {
+          schema: ErrorEnvelopeSchema,
+        },
+      },
+    },
+  },
+});
+
+openApiRegistry.registerPath({
+  method: 'post',
+  path: '/api/v1/auth/password-reset/request',
+  tags: ['Auth'],
+  summary: 'Request password reset email',
+  description:
+    'Dispatches a one-time password reset link to `${userId}@${MAIL_FIXED_DOMAIN}` if an ACTIVE account exists. Returns an identical 200 OK response regardless of account status to prevent account enumeration.',
+  request: {
+    body: {
+      required: true,
+      content: {
+        'application/json': {
+          schema: PasswordResetRequestBodySchema,
+        },
+      },
+    },
+  },
+  responses: {
+    200: {
+      description: 'Password reset request accepted',
+      content: {
+        'application/json': {
+          schema: PasswordResetRequestResponseSchema,
+        },
+      },
+    },
+    400: {
+      description: 'Validation failed',
+      content: {
+        'application/json': {
+          schema: ErrorEnvelopeSchema,
+        },
+      },
+    },
+    403: {
+      description: 'Email password reset feature is disabled',
+      content: {
+        'application/json': {
+          schema: ErrorEnvelopeSchema,
+        },
+      },
+    },
+  },
+});
+
+openApiRegistry.registerPath({
+  method: 'post',
+  path: '/api/v1/auth/password-reset/confirm',
+  tags: ['Auth'],
+  summary: 'Confirm password reset with one-time token',
+  description:
+    'Validates and consumes the one-time password reset token, updates the password, increments tokenVersion, and revokes all active Refresh Tokens.',
+  request: {
+    body: {
+      required: true,
+      content: {
+        'application/json': {
+          schema: PasswordResetConfirmBodySchema,
+        },
+      },
+    },
+  },
+  responses: {
+    200: {
+      description: 'Password successfully reset',
+      content: {
+        'application/json': {
+          schema: PasswordResetConfirmResponseSchema,
+        },
+      },
+    },
+    400: {
+      description: 'Validation failed or invalid/expired reset token',
+      content: {
+        'application/json': {
+          schema: ErrorEnvelopeSchema,
+        },
+      },
+    },
+    403: {
+      description: 'Email password reset feature is disabled',
       content: {
         'application/json': {
           schema: ErrorEnvelopeSchema,
