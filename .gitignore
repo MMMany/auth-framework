@@ -2,6 +2,8 @@ node_modules/
 dist/
 .env
 .env.local
+CLAUDE.local.md
+.claude/settings.local.json
 seeds/*.json
 !seeds/*.example.json
 coverage/
