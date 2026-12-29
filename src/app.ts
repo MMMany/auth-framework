@@ -6,6 +6,8 @@ import type { AppEnv } from './config/env.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { MongoRefreshTokenStore } from './modules/auth/mongo-refresh-token.store.js';
 import type { RefreshTokenStore } from './modules/auth/refresh-token.store.js';
+import { createPermissionsRouter } from './modules/permissions/permissions.routes.js';
+import { createRolesRouter } from './modules/roles/roles.routes.js';
 import { createUsersRouter } from './modules/users/users.routes.js';
 import { createErrorHandler, notFoundHandler } from './shared/http/error-handler.js';
 import { requestIdMiddleware } from './shared/http/request-id.js';
@@ -67,6 +69,8 @@ export function createApp(deps: AppDependencies): Express {
 
   app.use('/api/v1/auth', createAuthRouter({ env, refreshTokenStore, mailProvider, logger }));
   app.use('/api/v1/users', createUsersRouter({ env, refreshTokenStore, logger }));
+  app.use('/api/v1/roles', createRolesRouter({ env, logger }));
+  app.use('/api/v1/permissions', createPermissionsRouter({ env, logger }));
 
   mountSwagger(app, env);
 
