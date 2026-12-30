@@ -1,0 +1,28 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "entryPoints": [
+    "src/index.ts",
+    "src/core/index.ts",
+    "src/mongoose/index.ts",
+    "src/express/index.ts",
+    "src/password-reset/index.ts",
+    "src/password-reset/mongoose.ts",
+    "src/cli/index.ts",
+    "src/testing/index.ts"
+  ],
+  "tsconfig": "./tsconfig.json",
+  "out": "./docs/api",
+  "plugin": ["typedoc-plugin-markdown", "typedoc-vitepress-theme"],
+  "docsRoot": "./docs",
+  "readme": "none",
+  "entryFileName": "index.md",
+  "excludePrivate": true,
+  "excludeInternal": true,
+  "hideGenerator": true,
+  "useCodeBlocks": true,
+  "expandObjects": true,
+  "sidebar": {
+    "autoConfiguration": true,
+    "pretty": true
+  }
+}

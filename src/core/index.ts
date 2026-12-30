@@ -137,6 +137,7 @@ export { ListPermissionSnapshotsQuerySchema, type ListPermissionSnapshotsQuery }
 export {
     AuthService,
     type AuthServiceDependencies,
+    type AuthServiceUserRepository,
     type AuthSessionResult,
     type LoginInput,
     type SessionMetadata,
@@ -152,6 +153,7 @@ export {
     type SoftDeleteUserResult,
     type UserProfileResult,
     type UsersServiceDependencies,
+    type UsersServiceUserRepository,
 } from "./services/users.service.js";
 export {
     RolesService,

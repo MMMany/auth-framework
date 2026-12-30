@@ -378,7 +378,14 @@ npm run permissions:append -- --note "감사 로그 조회(audit:read) 권한 �
 ## 개발·빌드·테스트·패키징 명령어
 
 ```bash
-# 전체 TypeScript 타입체크 (src + examples/reference-app + tests)
+# Prettier 포맷 검사 & 자동 수정
+npm run format:check
+npm run format
+
+# ESLint 10 (typescript-eslint + SonarJS 2016/Security + Security + 아키텍처 불변식)
+npm run lint
+
+# 전체 TypeScript 타입체크 (src + examples/reference-app + docs/snippets + tests)
 npm run typecheck
 
 # 라이브러리 Dual ESM/CJS 프로덕션 빌드 (dist/esm + dist/cjs)
@@ -390,21 +397,25 @@ npm run build:reference-app
 # 전체 단위·라이브러리 계약·통합·E2E·npm pack(.tgz) 스모크 테스트
 npm test
 
-# Watch 모드 테스트
-npm run test:watch
-
 # 배포용 tarball 생성 (dist/ + README.md 포함)
 npm pack
-
-# GitHub Pages용 OpenAPI 3.1 JSON 재생성
-npm run docs:openapi
 ```
 
 ---
 
-## GitHub Pages API 가이드 배포 (`docs/github-pages`)
+## 라이브러리 문서 및 GitHub Pages 자동 배포 (`docs/`)
 
-`docs/github-pages/`에는 빌드 도구 없이 즉시 서빙되는 한국어 API 통합 가이드(`index.html`)와 Scalar 기반 인터랙티브 OpenAPI 3.1 레퍼런스(`reference.html`, `openapi.json`)가 포함되어 있습니다.
+라이브러리 사용법 문서는 [docs/guide/](docs/guide/) 아래 마크다운을 단일 원본(SSOT)으로 관리하며, GitHub 리포지토리에서 직접 읽거나 VitePress + TypeDoc 정적 사이트로 빌드해 GitHub Pages에 배포할 수 있습니다.
 
-- **로컬 스펙 동기화**: [examples/reference-app/src/openapi/routes.ts](examples/reference-app/src/openapi/routes.ts) 변경 후 `npm run docs:openapi`를 실행하면 `docs/github-pages/openapi.json`이 갱신됩니다.
-- **GitHub Pages 배포**: 리포지토리 **Settings → Pages → Source: GitHub Actions** 설정 후 [.github/workflows/deploy-pages.yml](.github/workflows/deploy-pages.yml) 워크플로우를 실행합니다.
+- **코드 예제 동기화**: [docs/snippets/](docs/snippets/)의 실제 TypeScript 예제는 `npm run typecheck` 및 `npm run lint`로 검증되며, `npm run docs:sync`로 마크다운 가이드에 자동 반영됩니다.
+- **코드 변경 시 자동 문서 갱신**: `npm run docs:build` 실행 시 `src/`와 `package.json`에서 8개 Subpath TypeDoc API 문서(`docs/api/`), Subpath/의존성 표, `ErrorCode` 표, 기본 단위 권한 표(`docs/reference/`)를 실시간 생성한 뒤 VitePress 사이트(`docs/.vitepress/dist/`)를 빌드합니다(자동 생성물은 `.gitignore` 대상).
+- **로컬 문서 명령어**:
+
+```bash
+npm run docs:sync       # docs/snippets/*.ts -> docs/guide/*.md 스니펫 동기화
+npm run docs:dev        # 로컬 VitePress 문서 개발 서버 실행
+npm run docs:build      # 스니펫 일치 검증 + 메타데이터/TypeDoc 생성 + VitePress 정적 빌드
+npm run docs:preview    # 빌드된 문서 사이트 로컬 프리뷰
+```
+
+- **GitHub Pages 배포**: 리포지토리 **Settings → Pages → Source: GitHub Actions** 설정 후 [.github/workflows/deploy-pages.yml](.github/workflows/deploy-pages.yml)이 PR에서는 `docs:build` dry-run 검증을, `main` 브랜치 push 및 수동 실행(`workflow_dispatch`)에서는 최신 문서 사이트 자동 빌드·배포를 수행합니다.

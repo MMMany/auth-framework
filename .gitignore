@@ -8,5 +8,9 @@ CLAUDE.local.md
 seeds/*.json
 !seeds/*.example.json
 coverage/
+docs/api/
+docs/reference/
+docs/.vitepress/dist/
+docs/.vitepress/cache/
 *.log
 .DS_Store

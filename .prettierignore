@@ -3,5 +3,8 @@ dist-reference-app/
 coverage/
 node_modules/
 package-lock.json
-docs/github-pages/openapi.json
+docs/api/
+docs/reference/
+docs/.vitepress/dist/
+docs/.vitepress/cache/
 seeds/*.json

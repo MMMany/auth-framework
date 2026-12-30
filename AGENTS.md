@@ -131,9 +131,10 @@ auth-framework/
 ```bash
 npm run format:check          # Prettier 코드 스타일 검사 (printWidth 120, 4-space TS, doubleQuote)
 npm run lint                  # ESLint 10 + typescript-eslint + SonarJS(2016+Security) + Security + 아키텍처 불변식 (0 errors 필수)
-npm run typecheck             # src + examples/reference-app + tests 전체 타입체크 (0 errors 필수)
+npm run typecheck             # src + examples/reference-app + docs/snippets + tests 전체 타입체크 (0 errors 필수)
 npm run build                 # dist/esm + dist/cjs Dual ESM/CJS 프로덕션 빌드
 npm run build:reference-app   # dist-reference-app/ 참조 앱 빌드
+npm run docs:build            # 스니펫 검증 + 메타데이터/TypeDoc 생성 + VitePress 정적 사이트 빌드
 npm test                      # Vitest 전체 unit + library + integration + packaging(.tgz) 테스트
 ```
 
@@ -152,7 +153,14 @@ npm run permissions:append -- --note "변경 사유"
 npm run seed:roles
 npm run seed:users -- --file ./seeds/users.local.json --dry-run
 npm run seed:users -- --file ./seeds/users.local.json
-npm run docs:openapi
+```
+
+라이브러리 문서 동기화 및 로컬 빌드:
+
+```bash
+npm run docs:sync
+npm run docs:dev
+npm run docs:build
 ```
 
 ---

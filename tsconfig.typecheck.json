@@ -3,8 +3,24 @@
   "compilerOptions": {
     "rootDir": ".",
     "noEmit": true,
-    "declaration": false,
-    "declarationMap": false
+    "paths": {
+      "auth-framework": ["./src/index.ts"],
+      "auth-framework/core": ["./src/core/index.ts"],
+      "auth-framework/mongoose": ["./src/mongoose/index.ts"],
+      "auth-framework/express": ["./src/express/index.ts"],
+      "auth-framework/password-reset": ["./src/password-reset/index.ts"],
+      "auth-framework/password-reset/mongoose": ["./src/password-reset/mongoose.ts"],
+      "auth-framework/cli": ["./src/cli/index.ts"],
+      "auth-framework/testing": ["./src/testing/index.ts"]
+    }
   },
-  "include": ["src/**/*.ts", "examples/reference-app/src/**/*.ts", "tests/**/*.ts", "vitest.config.ts"]
+  "include": [
+    "src/**/*.ts",
+    "examples/reference-app/src/**/*.ts",
+    "scripts/**/*.ts",
+    "docs/snippets/**/*.ts",
+    "docs/.vitepress/**/*.mts",
+    "tests/**/*.ts",
+    "vitest.config.ts"
+  ]
 }

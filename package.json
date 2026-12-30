@@ -112,7 +112,12 @@
     "permissions:append": "tsx examples/reference-app/src/scripts/permissions-append.ts",
     "seed:roles": "tsx examples/reference-app/src/scripts/seed-roles.ts",
     "seed:users": "tsx examples/reference-app/src/scripts/seed-users.ts",
-    "docs:openapi": "tsx examples/reference-app/src/scripts/export-openapi.ts"
+    "docs:sync": "tsx scripts/docs-generate.ts --sync-snippets",
+    "docs:check": "tsx scripts/docs-generate.ts --check-snippets",
+    "docs:generate": "tsx scripts/docs-generate.ts && typedoc",
+    "docs:dev": "npm run docs:generate && vitepress dev docs",
+    "docs:build": "npm run docs:generate && vitepress build docs",
+    "docs:preview": "vitepress preview docs"
   },
   "dependencies": {
     "cookie-parser": "^1.4.7",
@@ -154,8 +159,12 @@
     "supertest": "^7.3.2",
     "swagger-ui-express": "^5.0.1",
     "tsx": "^4.23.18",
+    "typedoc": "^0.28.20",
+    "typedoc-plugin-markdown": "^4.14.2",
+    "typedoc-vitepress-theme": "^1.1.4",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.79.0",
+    "vitepress": "^1.6.4",
     "vitest": "^5.1.2",
     "winston": "^3.19.0",
     "zod": "^4.6.7"

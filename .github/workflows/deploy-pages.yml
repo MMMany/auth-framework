@@ -1,4 +1,4 @@
-name: Deploy API Docs to GitHub Pages
+name: Build & Deploy Library Docs to GitHub Pages
 
 on:
   push:
@@ -6,7 +6,28 @@ on:
       - main
     paths:
       - "src/**"
-      - "docs/github-pages/**"
+      - "docs/index.md"
+      - "docs/guide/**"
+      - "docs/snippets/**"
+      - "docs/.vitepress/**"
+      - "scripts/docs-generate.ts"
+      - "typedoc.json"
+      - "tsconfig.json"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/deploy-pages.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "docs/index.md"
+      - "docs/guide/**"
+      - "docs/snippets/**"
+      - "docs/.vitepress/**"
+      - "scripts/docs-generate.ts"
+      - "typedoc.json"
+      - "tsconfig.json"
       - "package.json"
       - "package-lock.json"
       - ".github/workflows/deploy-pages.yml"
@@ -18,8 +39,8 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -27,6 +48,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v4
@@ -37,19 +60,22 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Export latest OpenAPI 3.1 document
-        run: npm run docs:openapi
+      - name: Verify snippets, generate API/reference docs, and build VitePress site
+        run: npm run docs:build
 
       - name: Setup GitHub Pages
+        if: github.event_name != 'pull_request'
         uses: actions/configure-pages@v5
 
       - name: Upload GitHub Pages artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:
-          path: docs/github-pages
+          path: docs/.vitepress/dist
 
   deploy:
     needs: build
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

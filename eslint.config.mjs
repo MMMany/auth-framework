@@ -38,7 +38,16 @@ const NON_MONGOOSE_FORBIDDEN_IMPORTS = [
 
 export default tseslint.config(
     {
-        ignores: ["dist/**", "dist-reference-app/**", "coverage/**", "node_modules/**", "docs/github-pages/**"],
+        ignores: [
+            "dist/**",
+            "dist-reference-app/**",
+            "coverage/**",
+            "node_modules/**",
+            "docs/api/**",
+            "docs/reference/**",
+            "docs/.vitepress/dist/**",
+            "docs/.vitepress/cache/**",
+        ],
     },
 
     // Layer 1: Base JS & syntax-only TypeScript recommended (type checking delegated to `npm run typecheck`)
@@ -211,9 +220,26 @@ export default tseslint.config(
         },
     },
     {
-        files: ["scripts/**/*.{js,mjs,cjs}"],
+        files: ["scripts/**/*.{js,mjs,cjs,ts}"],
         rules: {
             "no-console": "off",
+        },
+    },
+    {
+        files: ["docs/snippets/**/*.ts"],
+        rules: {
+            "sonarjs/no-hardcoded-passwords": "off",
+            "sonarjs/no-hardcoded-secrets": "off",
+            "sonarjs/hardcoded-secret-signatures": "off",
+            "sonarjs/no-duplicate-string": "off",
+            "sonarjs/no-clear-text-protocols": "off",
+            "security/detect-non-literal-fs-filename": "off",
+        },
+    },
+    {
+        files: ["docs/.vitepress/**/*.mts"],
+        rules: {
+            "security/detect-non-literal-fs-filename": "off",
         },
     },
 
