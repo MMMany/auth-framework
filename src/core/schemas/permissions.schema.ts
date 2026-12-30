@@ -1,5 +1,5 @@
-import { z } from 'zod';
-import { PaginationQuerySchema } from './common.schema.js';
+import { z } from "zod";
+import { PaginationQuerySchema } from "./common.schema.js";
 
 export const ListPermissionSnapshotsQuerySchema = PaginationQuerySchema;
 

@@ -1,282 +1,275 @@
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import dotenv from 'dotenv';
-import mongoose from 'mongoose';
-import { z } from 'zod';
-import { seedUsers as seedUsersCli } from '../../../../src/cli/index.js';
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import dotenv from "dotenv";
+import mongoose from "mongoose";
+import { z } from "zod";
+import { seedUsers as seedUsersCli } from "../../../../src/cli/index.js";
 import {
-  ROLE_CODE_REGEX,
-  createDefaultPasswordSchema,
-  createDefaultUserIdSchema,
-  type UserStatus,
-} from '../../../../src/core/index.js';
+    ROLE_CODE_REGEX,
+    createDefaultPasswordSchema,
+    createDefaultUserIdSchema,
+    type UserStatus,
+} from "../../../../src/core/index.js";
 import {
-  createMongooseRepositories,
-  type DefaultUser,
-  type DefaultUserCreateExtra,
-} from '../../../../src/mongoose/index.js';
-import { connectDatabase, disconnectDatabase } from '../config/database.js';
-import { loadEnv, type AppEnv } from '../config/env.js';
-import { createLogger, type AppLogger } from '../logger/winston-logger.js';
+    createMongooseRepositories,
+    type DefaultUser,
+    type DefaultUserCreateExtra,
+} from "../../../../src/mongoose/index.js";
+import { connectDatabase, disconnectDatabase } from "../config/database.js";
+import { loadEnv, type AppEnv } from "../config/env.js";
+import { createLogger, type AppLogger } from "../logger/winston-logger.js";
 
 export const SeedUserEntrySchema = z.object({
-  userId: createDefaultUserIdSchema(),
-  password: createDefaultPasswordSchema(),
-  org: z.string().trim().min(1, 'org is required').max(100),
-  partname: z.string().trim().min(1, 'partname is required').max(100),
-  roleCodes: z
-    .array(
-      z
-        .string()
-        .trim()
-        .toUpperCase()
-        .regex(
-          ROLE_CODE_REGEX,
-          'roleCode must be 2-64 characters containing only uppercase letters, numbers, or underscores',
-        ),
-    )
-    .min(1, 'At least one roleCode is required')
-    .transform((codes) => Array.from(new Set(codes))),
-  status: z.enum(['ACTIVE', 'PENDING', 'REJECTED']).default('ACTIVE'),
+    userId: createDefaultUserIdSchema(),
+    password: createDefaultPasswordSchema(),
+    org: z.string().trim().min(1, "org is required").max(100),
+    partname: z.string().trim().min(1, "partname is required").max(100),
+    roleCodes: z
+        .array(
+            z
+                .string()
+                .trim()
+                .toUpperCase()
+                .regex(
+                    ROLE_CODE_REGEX,
+                    "roleCode must be 2-64 characters containing only uppercase letters, numbers, or underscores",
+                ),
+        )
+        .min(1, "At least one roleCode is required")
+        .transform((codes) => Array.from(new Set(codes))),
+    status: z.enum(["ACTIVE", "PENDING", "REJECTED"]).default("ACTIVE"),
 });
 
-export const SeedUsersListSchema = z
-  .array(SeedUserEntrySchema)
-  .min(1, 'Seed users JSON must be a non-empty array');
+export const SeedUsersListSchema = z.array(SeedUserEntrySchema).min(1, "Seed users JSON must be a non-empty array");
 
 export type SeedUserInput = z.input<typeof SeedUserEntrySchema>;
 export type NormalizedSeedUser = z.output<typeof SeedUserEntrySchema>;
 
 export interface SeedUserSummary {
-  userId: string;
-  org: string;
-  partname: string;
-  status: UserStatus;
-  roleCodes: string[];
+    userId: string;
+    org: string;
+    partname: string;
+    status: UserStatus;
+    roleCodes: string[];
 }
 
 export interface SkippedSeedUser {
-  userId: string;
-  reason: 'ALREADY_EXISTS' | 'SOFT_DELETED';
-  status: UserStatus;
+    userId: string;
+    reason: "ALREADY_EXISTS" | "SOFT_DELETED";
+    status: UserStatus;
 }
 
 export interface SeedUsersOptions {
-  dryRun?: boolean;
+    dryRun?: boolean;
 }
 
 export interface SeedUsersResult {
-  dryRun: boolean;
-  created: SeedUserSummary[];
-  skipped: SkippedSeedUser[];
+    dryRun: boolean;
+    created: SeedUserSummary[];
+    skipped: SkippedSeedUser[];
 }
 
 export interface SeedUsersCliArgs {
-  filePath: string;
-  dryRun: boolean;
+    filePath: string;
+    dryRun: boolean;
 }
 
 function validateAndNormalizeSeedUsers(rawUsers: unknown): NormalizedSeedUser[] {
-  const parsed = SeedUsersListSchema.safeParse(rawUsers);
-  if (!parsed.success) {
-    const details = parsed.error.issues
-      .map((issue) => `${issue.path.join('.') || 'root'}: ${issue.message}`)
-      .join('; ');
-    throw new Error(`Invalid seed users payload: ${details}`);
-  }
-
-  const seenUserIds = new Set<string>();
-  const duplicateUserIds = new Set<string>();
-  for (const item of parsed.data) {
-    if (seenUserIds.has(item.userId)) {
-      duplicateUserIds.add(item.userId);
-    } else {
-      seenUserIds.add(item.userId);
+    const parsed = SeedUsersListSchema.safeParse(rawUsers);
+    if (!parsed.success) {
+        const details = parsed.error.issues
+            .map((issue) => `${issue.path.join(".") || "root"}: ${issue.message}`)
+            .join("; ");
+        throw new Error(`Invalid seed users payload: ${details}`);
     }
-  }
 
-  if (duplicateUserIds.size > 0) {
-    throw new Error(
-      `Duplicate userId(s) found in seed users input: ${Array.from(duplicateUserIds).sort().join(', ')}`,
-    );
-  }
+    const seenUserIds = new Set<string>();
+    const duplicateUserIds = new Set<string>();
+    for (const item of parsed.data) {
+        if (seenUserIds.has(item.userId)) {
+            duplicateUserIds.add(item.userId);
+        } else {
+            seenUserIds.add(item.userId);
+        }
+    }
 
-  return parsed.data;
+    if (duplicateUserIds.size > 0) {
+        throw new Error(
+            `Duplicate userId(s) found in seed users input: ${Array.from(duplicateUserIds).sort().join(", ")}`,
+        );
+    }
+
+    return parsed.data;
 }
 
 export async function parseSeedUsersFile(filePath: string): Promise<NormalizedSeedUser[]> {
-  const resolvedPath = path.resolve(filePath);
-  const rawContent = await readFile(resolvedPath, 'utf-8');
+    const resolvedPath = path.resolve(filePath);
+    const rawContent = await readFile(resolvedPath, "utf-8");
 
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(rawContent);
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`Failed to parse JSON seed file (${resolvedPath}): ${reason}`);
-  }
+    let parsedJson: unknown;
+    try {
+        parsedJson = JSON.parse(rawContent);
+    } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new Error(`Failed to parse JSON seed file (${resolvedPath}): ${reason}`, { cause: error });
+    }
 
-  return validateAndNormalizeSeedUsers(parsedJson);
+    return validateAndNormalizeSeedUsers(parsedJson);
 }
 
 export function parseSeedUsersCliArgs(
-  argv: readonly string[],
-  rawEnv: NodeJS.ProcessEnv = process.env,
+    argv: readonly string[],
+    rawEnv: NodeJS.ProcessEnv = process.env,
 ): SeedUsersCliArgs {
-  let filePath = '';
-  let dryRun = false;
+    let filePath = "";
+    let dryRun = false;
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === '--dry-run') {
-      dryRun = true;
-      continue;
+    for (let i = 0; i < argv.length; i += 1) {
+        const arg = argv[i];
+        if (arg === "--dry-run") {
+            dryRun = true;
+            continue;
+        }
+        if (arg === "--file") {
+            const next = argv[i + 1];
+            if (!next || next.startsWith("--")) {
+                throw new Error("Missing value for --file option.");
+            }
+            filePath = next.trim();
+            i += 1;
+            continue;
+        }
+        if (arg.startsWith("--file=")) {
+            filePath = arg.slice("--file=".length).trim();
+            if (!filePath) {
+                throw new Error("Missing value for --file= option.");
+            }
+            continue;
+        }
+        throw new Error(`Unknown CLI argument for seed:users: ${arg}`);
     }
-    if (arg === '--file') {
-      const next = argv[i + 1];
-      if (!next || next.startsWith('--')) {
-        throw new Error('Missing value for --file option.');
-      }
-      filePath = next.trim();
-      i += 1;
-      continue;
-    }
-    if (arg.startsWith('--file=')) {
-      filePath = arg.slice('--file='.length).trim();
-      if (!filePath) {
-        throw new Error('Missing value for --file= option.');
-      }
-      continue;
-    }
-    throw new Error(`Unknown CLI argument for seed:users: ${arg}`);
-  }
 
-  if (!filePath) {
-    filePath = rawEnv.SEED_USERS_FILE?.trim() ?? '';
-  }
+    if (!filePath) {
+        filePath = rawEnv.SEED_USERS_FILE?.trim() ?? "";
+    }
 
-  if (!filePath) {
-    throw new Error(
-      'Seed file path is required. Pass --file <path> (or --file=<path>) or set SEED_USERS_FILE in environment.',
+    if (!filePath) {
+        throw new Error(
+            "Seed file path is required. Pass --file <path> (or --file=<path>) or set SEED_USERS_FILE in environment.",
+        );
+    }
+
+    return { filePath, dryRun };
+}
+
+export async function seedUsers(rawUsers: unknown, options: SeedUsersOptions = {}): Promise<SeedUsersResult> {
+    const dryRun = options.dryRun === true;
+    const normalizedUsers = validateAndNormalizeSeedUsers(rawUsers);
+    const entryByUserId = new Map(normalizedUsers.map((entry) => [entry.userId, entry]));
+
+    const { users, roles } = createMongooseRepositories({
+        connection: mongoose.connection,
+    });
+
+    const cliResult = await seedUsersCli<DefaultUser, DefaultUserCreateExtra>(
+        { users, roles },
+        normalizedUsers.map((entry) => ({
+            userId: entry.userId,
+            password: entry.password,
+            roles: entry.roleCodes,
+            status: entry.status,
+            extra: {
+                org: entry.org,
+                partname: entry.partname,
+            },
+        })),
+        { dryRun },
     );
-  }
 
-  return { filePath, dryRun };
-}
+    const created: SeedUserSummary[] = cliResult.created.map((item) => {
+        const source = entryByUserId.get(item.userId)!;
+        return {
+            userId: item.userId,
+            org: source.org,
+            partname: source.partname,
+            status: item.status,
+            roleCodes: item.roles,
+        };
+    });
 
-export async function seedUsers(
-  rawUsers: unknown,
-  options: SeedUsersOptions = {},
-): Promise<SeedUsersResult> {
-  const dryRun = options.dryRun === true;
-  const normalizedUsers = validateAndNormalizeSeedUsers(rawUsers);
-  const entryByUserId = new Map(normalizedUsers.map((entry) => [entry.userId, entry]));
+    const skipped: SkippedSeedUser[] = await Promise.all(
+        cliResult.skipped.map(async (item) => {
+            const existing = await users.findByUserId(item.userId);
+            return {
+                userId: item.userId,
+                reason: existing && existing.deletedAt !== null ? "SOFT_DELETED" : "ALREADY_EXISTS",
+                status: existing?.status ?? "ACTIVE",
+            };
+        }),
+    );
 
-  const { users, roles } = createMongooseRepositories({
-    connection: mongoose.connection,
-  });
-
-  const cliResult = await seedUsersCli<DefaultUser, DefaultUserCreateExtra>(
-    { users, roles },
-    normalizedUsers.map((entry) => ({
-      userId: entry.userId,
-      password: entry.password,
-      roles: entry.roleCodes,
-      status: entry.status,
-      extra: {
-        org: entry.org,
-        partname: entry.partname,
-      },
-    })),
-    { dryRun },
-  );
-
-  const created: SeedUserSummary[] = cliResult.created.map((item) => {
-    const source = entryByUserId.get(item.userId)!;
     return {
-      userId: item.userId,
-      org: source.org,
-      partname: source.partname,
-      status: item.status,
-      roleCodes: item.roles,
+        dryRun: cliResult.dryRun,
+        created,
+        skipped,
     };
-  });
-
-  const skipped: SkippedSeedUser[] = await Promise.all(
-    cliResult.skipped.map(async (item) => {
-      const existing = await users.findByUserId(item.userId);
-      return {
-        userId: item.userId,
-        reason: existing && existing.deletedAt !== null ? 'SOFT_DELETED' : 'ALREADY_EXISTS',
-        status: existing?.status ?? 'ACTIVE',
-      };
-    }),
-  );
-
-  return {
-    dryRun: cliResult.dryRun,
-    created,
-    skipped,
-  };
 }
 
-function resolveFallbackNodeEnv(raw: string | undefined): AppEnv['NODE_ENV'] {
-  if (raw === 'development' || raw === 'test' || raw === 'stage' || raw === 'production') {
-    return raw;
-  }
-  return 'development';
+function resolveFallbackNodeEnv(raw: string | undefined): AppEnv["NODE_ENV"] {
+    if (raw === "development" || raw === "test" || raw === "stage" || raw === "production") {
+        return raw;
+    }
+    return "development";
 }
 
 function isDirectExecution(metaUrl: string): boolean {
-  const entry = process.argv[1];
-  if (!entry) {
-    return false;
-  }
-  return path.resolve(entry) === path.resolve(fileURLToPath(metaUrl));
+    const entry = process.argv[1];
+    if (!entry) {
+        return false;
+    }
+    return path.resolve(entry) === path.resolve(fileURLToPath(metaUrl));
 }
 
 async function runCli(): Promise<void> {
-  dotenv.config({ quiet: true });
-  let logger: AppLogger = createLogger({
-    nodeEnv: resolveFallbackNodeEnv(process.env.NODE_ENV),
-  }).child('script');
+    dotenv.config({ quiet: true });
+    let logger: AppLogger = createLogger({
+        nodeEnv: resolveFallbackNodeEnv(process.env.NODE_ENV),
+    }).child("script");
 
-  try {
-    const env = loadEnv();
-    logger = createLogger({
-      nodeEnv: env.NODE_ENV,
-      logLevel: env.LOG_LEVEL,
-    }).child('script');
+    try {
+        const env = loadEnv();
+        logger = createLogger({
+            nodeEnv: env.NODE_ENV,
+            logLevel: env.LOG_LEVEL,
+        }).child("script");
 
-    const cliArgs = parseSeedUsersCliArgs(process.argv.slice(2));
-    const parsedUsers = await parseSeedUsersFile(cliArgs.filePath);
+        const cliArgs = parseSeedUsersCliArgs(process.argv.slice(2));
+        const parsedUsers = await parseSeedUsersFile(cliArgs.filePath);
 
-    await connectDatabase(env.MONGODB_URI);
+        await connectDatabase(env.MONGODB_URI);
 
-    const result = await seedUsers(parsedUsers, { dryRun: cliArgs.dryRun });
-    logger.info(
-      result.dryRun
-        ? 'Dry-run completed for seed:users (no database writes performed)'
-        : 'Completed seed:users',
-      {
-        dryRun: result.dryRun,
-        filePath: path.resolve(cliArgs.filePath),
-        total: parsedUsers.length,
-        createdCount: result.created.length,
-        skippedCount: result.skipped.length,
-        createdUserIds: result.created.map((user) => user.userId),
-        skipped: result.skipped,
-      },
-    );
-  } catch (error) {
-    logger.error('Failed to seed users', error);
-    process.exitCode = 1;
-  } finally {
-    await disconnectDatabase();
-  }
+        const result = await seedUsers(parsedUsers, { dryRun: cliArgs.dryRun });
+        logger.info(
+            result.dryRun ? "Dry-run completed for seed:users (no database writes performed)" : "Completed seed:users",
+            {
+                dryRun: result.dryRun,
+                filePath: path.resolve(cliArgs.filePath),
+                total: parsedUsers.length,
+                createdCount: result.created.length,
+                skippedCount: result.skipped.length,
+                createdUserIds: result.created.map((user) => user.userId),
+                skipped: result.skipped,
+            },
+        );
+    } catch (error) {
+        logger.error("Failed to seed users", error);
+        process.exitCode = 1;
+    } finally {
+        await disconnectDatabase();
+    }
 }
 
 if (isDirectExecution(import.meta.url)) {
-  void runCli();
+    void runCli();
 }

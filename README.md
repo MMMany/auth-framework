@@ -47,16 +47,16 @@ npm install ./auth-framework-1.0.0.tgz express zod mongoose
 
 ## Subpath Exports (8개)
 
-| Subpath | 주요 Export | `mongoose` 필요 | 용도 |
-| --- | --- | --- | --- |
-| `auth-framework` | `createAuthKit`, `AppError`, `ErrorCode`, `getAuthContext`, 핵심 타입 | 불필요 | Express 조립 및 핵심 타입 편의 진입점 |
-| `auth-framework/core` | `AuthService`, `UsersService`, `RolesService`, `PermissionsService`, `RbacEngine`, 5개 포트, `DEFAULT_AUTH_PERMISSIONS`, 순수 Zod 스키마, 보안 유틸, `redactSensitiveData`, `noopLogger` | 불필요 | 프레임워크·DB 비종속 도메인 코어 |
-| `auth-framework/mongoose` | `createMongooseModels`, `createMongooseRepositories`, `createDefaultMongooseUserRepository`, `MongooseRefreshTokenStore`, `createMongoosePasswordResetTokenStore` | 필요 | `Connection`/컬렉션 DI 기반 Mongoose 9 어댑터 |
-| `auth-framework/express` | `createAuthKit`, `getAuthContext`, `requireAuthContext`, `getValidated`, `validateRequest`, `createErrorHandler`, `notFoundHandler`, 분리된 라우터 6종, 쿠키 유틸 | 불필요 | Express 5 미들웨어·라우터·컨텍스트 어댑터 |
-| `auth-framework/password-reset` | `PasswordResetService`, `createPasswordResetRouter`, `ConsoleMailProvider`, `HttpMailApiProvider`, `buildDefaultPasswordResetEmail`, `PasswordResetTokenStore` 타입 | 불필요 | 선택형 비밀번호 초기화 및 메일 어댑터 |
-| `auth-framework/password-reset/mongoose` | `createMongoosePasswordResetTokenStore`, `createPasswordResetTokenModel`, `createPasswordResetTokenSchema` | 필요 | 비밀번호 초기화용 Mongoose 토큰 스토어 |
-| `auth-framework/cli` | `initPermissionSnapshot`, `appendPermissionSnapshot`, `seedRoles`, `seedUsers` | 불필요 | 호스트 시딩·마이그레이션 스크립트용 프로그래매틱 유틸 |
-| `auth-framework/testing` | In-memory Repository/Store 5종, `createInMemoryRepositories`, `MockMailProvider`, `createTestAccessToken`, `noopLogger` | 불필요 | DB 없는 호스트 단위·통합 테스트 하네스 |
+| Subpath                                  | 주요 Export                                                                                                                                                                              | `mongoose` 필요 | 용도                                                  |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- | ----------------------------------------------------- |
+| `auth-framework`                         | `createAuthKit`, `AppError`, `ErrorCode`, `getAuthContext`, 핵심 타입                                                                                                                    | 불필요          | Express 조립 및 핵심 타입 편의 진입점                 |
+| `auth-framework/core`                    | `AuthService`, `UsersService`, `RolesService`, `PermissionsService`, `RbacEngine`, 5개 포트, `DEFAULT_AUTH_PERMISSIONS`, 순수 Zod 스키마, 보안 유틸, `redactSensitiveData`, `noopLogger` | 불필요          | 프레임워크·DB 비종속 도메인 코어                      |
+| `auth-framework/mongoose`                | `createMongooseModels`, `createMongooseRepositories`, `createDefaultMongooseUserRepository`, `MongooseRefreshTokenStore`, `createMongoosePasswordResetTokenStore`                        | 필요            | `Connection`/컬렉션 DI 기반 Mongoose 9 어댑터         |
+| `auth-framework/express`                 | `createAuthKit`, `getAuthContext`, `requireAuthContext`, `getValidated`, `validateRequest`, `createErrorHandler`, `notFoundHandler`, 분리된 라우터 6종, 쿠키 유틸                        | 불필요          | Express 5 미들웨어·라우터·컨텍스트 어댑터             |
+| `auth-framework/password-reset`          | `PasswordResetService`, `createPasswordResetRouter`, `ConsoleMailProvider`, `HttpMailApiProvider`, `buildDefaultPasswordResetEmail`, `PasswordResetTokenStore` 타입                      | 불필요          | 선택형 비밀번호 초기화 및 메일 어댑터                 |
+| `auth-framework/password-reset/mongoose` | `createMongoosePasswordResetTokenStore`, `createPasswordResetTokenModel`, `createPasswordResetTokenSchema`                                                                               | 필요            | 비밀번호 초기화용 Mongoose 토큰 스토어                |
+| `auth-framework/cli`                     | `initPermissionSnapshot`, `appendPermissionSnapshot`, `seedRoles`, `seedUsers`                                                                                                           | 불필요          | 호스트 시딩·마이그레이션 스크립트용 프로그래매틱 유틸 |
+| `auth-framework/testing`                 | In-memory Repository/Store 5종, `createInMemoryRepositories`, `MockMailProvider`, `createTestAccessToken`, `noopLogger`                                                                  | 불필요          | DB 없는 호스트 단위·통합 테스트 하네스                |
 
 ---
 
@@ -65,100 +65,100 @@ npm install ./auth-framework-1.0.0.tgz express zod mongoose
 ### 1. Express 5 + Mongoose 호스트 앱에 조립하기
 
 ```ts
-import cookieParser from 'cookie-parser';
-import express from 'express';
-import mongoose from 'mongoose';
-import { z } from 'zod';
+import cookieParser from "cookie-parser";
+import express from "express";
+import mongoose from "mongoose";
+import { z } from "zod";
 import {
-  DEFAULT_AUTH_PERMISSIONS,
-  createDefaultPasswordSchema,
-  createDefaultUserIdSchema,
-  type DefaultAuthPermissionKey,
-} from 'auth-framework/core';
+    DEFAULT_AUTH_PERMISSIONS,
+    createDefaultPasswordSchema,
+    createDefaultUserIdSchema,
+    type DefaultAuthPermissionKey,
+} from "auth-framework/core";
 import {
-  createAuthKit,
-  createErrorHandler,
-  getAuthContext,
-  notFoundHandler,
-  requestIdMiddleware,
-} from 'auth-framework/express';
+    createAuthKit,
+    createErrorHandler,
+    getAuthContext,
+    notFoundHandler,
+    requestIdMiddleware,
+} from "auth-framework/express";
 import {
-  createMongooseRepositories,
-  type DefaultUser,
-  type DefaultUserCreateExtra,
-  type DefaultUserListFilter,
-  type DefaultUserUpdateExtra,
-} from 'auth-framework/mongoose';
+    createMongooseRepositories,
+    type DefaultUser,
+    type DefaultUserCreateExtra,
+    type DefaultUserListFilter,
+    type DefaultUserUpdateExtra,
+} from "auth-framework/mongoose";
 
-type AppPermission = DefaultAuthPermissionKey | 'orders:read' | 'orders:write';
+type AppPermission = DefaultAuthPermissionKey | "orders:read" | "orders:write";
 
 const conn = await mongoose.createConnection(process.env.MONGODB_URI!).asPromise();
 const repositories = createMongooseRepositories({
-  connection: conn,
-  collectionPrefix: 'svc_', // 선택: 컬렉션 이름 격리
+    connection: conn,
+    collectionPrefix: "svc_", // 선택: 컬렉션 이름 격리
 });
 
 const authKit = createAuthKit<
-  DefaultUser,
-  AppPermission,
-  DefaultUserCreateExtra,
-  DefaultUserUpdateExtra,
-  DefaultUserListFilter
+    DefaultUser,
+    AppPermission,
+    DefaultUserCreateExtra,
+    DefaultUserUpdateExtra,
+    DefaultUserListFilter
 >({
-  jwt: {
-    accessSecret: process.env.JWT_ACCESS_SECRET!,
-    accessExpiresIn: '15m',
-  },
-  refreshToken: {
-    ttlDays: 14,
-    transport: 'cookie',
-    cookie: {
-      name: 'auth_rt',
-      path: '/api/v1/auth', // 마운트 경로와 일치하도록 명시
-      secure: true,
-      sameSite: 'lax',
+    jwt: {
+        accessSecret: process.env.JWT_ACCESS_SECRET!,
+        accessExpiresIn: "15m",
     },
-  },
-  repositories,
-  logger: myHostLogger, // AuthLogger 구현체 (생략 시 noopLogger)
+    refreshToken: {
+        ttlDays: 14,
+        transport: "cookie",
+        cookie: {
+            name: "auth_rt",
+            path: "/api/v1/auth", // 마운트 경로와 일치하도록 명시
+            secure: true,
+            sameSite: "lax",
+        },
+    },
+    repositories,
+    logger: myHostLogger, // AuthLogger 구현체 (생략 시 noopLogger)
 });
 
 const app = express();
 app.use(requestIdMiddleware);
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: "1mb" }));
 app.use(cookieParser());
 
 // 1) 인증 라우터 마운트
 const SignupSchema = z.object({
-  userId: createDefaultUserIdSchema(),
-  password: createDefaultPasswordSchema(),
-  org: z.string().trim().min(1).max(100),
-  partname: z.string().trim().min(1).max(100),
+    userId: createDefaultUserIdSchema(),
+    password: createDefaultPasswordSchema(),
+    org: z.string().trim().min(1).max(100),
+    partname: z.string().trim().min(1).max(100),
 });
 
 app.use(
-  '/api/v1/auth',
-  authKit.routers.createAuthRouter({
-    signupBodySchema: SignupSchema,
-    extractSignupExtra: (body) => ({ org: body.org, partname: body.partname }),
-  }),
+    "/api/v1/auth",
+    authKit.routers.createAuthRouter({
+        signupBodySchema: SignupSchema,
+        extractSignupExtra: (body) => ({ org: body.org, partname: body.partname }),
+    }),
 );
 
 // 2) 사용자 라우터 선택 마운트 (정적 /me 라우트를 파라미터 /:id 보다 먼저 등록)
-app.use('/api/v1/users', authKit.routers.createUserSelfRouter());
-app.use('/api/v1/users', authKit.routers.createUserAdminActionsRouter());
-app.use('/api/v1/roles', authKit.routers.createRolesRouter());
-app.use('/api/v1/permissions', authKit.routers.createPermissionsRouter());
+app.use("/api/v1/users", authKit.routers.createUserSelfRouter());
+app.use("/api/v1/users", authKit.routers.createUserAdminActionsRouter());
+app.use("/api/v1/roles", authKit.routers.createRolesRouter());
+app.use("/api/v1/permissions", authKit.routers.createPermissionsRouter());
 
 // 3) 호스트 도메인 API에 타입 안전한 RBAC 미들웨어 적용
 app.get(
-  '/api/v1/orders',
-  authKit.middleware.authenticate,
-  authKit.middleware.requirePermission('orders:read'), // AppPermission 자동완성 및 컴파일 타임 검증
-  (req, res) => {
-    const auth = getAuthContext<DefaultUser, AppPermission>(req);
-    res.json({ requestedBy: auth?.user.userId, org: auth?.user.org });
-  },
+    "/api/v1/orders",
+    authKit.middleware.authenticate,
+    authKit.middleware.requirePermission("orders:read"), // AppPermission 자동완성 및 컴파일 타임 검증
+    (req, res) => {
+        const auth = getAuthContext<DefaultUser, AppPermission>(req);
+        res.json({ requestedBy: auth?.user.userId, org: auth?.user.org });
+    },
 );
 
 app.use(notFoundHandler);
@@ -168,33 +168,29 @@ app.use(createErrorHandler(myHostLogger));
 ### 2. 선택형 이메일 비밀번호 초기화 마운트 (`auth-framework/password-reset`)
 
 ```ts
-import {
-  HttpMailApiProvider,
-  PasswordResetService,
-  createPasswordResetRouter,
-} from 'auth-framework/password-reset';
-import { createMongoosePasswordResetTokenStore } from 'auth-framework/password-reset/mongoose';
+import { HttpMailApiProvider, PasswordResetService, createPasswordResetRouter } from "auth-framework/password-reset";
+import { createMongoosePasswordResetTokenStore } from "auth-framework/password-reset/mongoose";
 
 const resetService = new PasswordResetService<DefaultUser>({
-  config: {
-    enabled: true,
-    tokenTtlMinutes: 30,
-    resetUrlBase: 'https://portal.company.internal/reset-password',
-    // 기본값 `${user.userId}@${mailFixedDomain}` 대신 커스텀 리졸버·템플릿 주입 가능
-    resolveRecipient: (user) => `${user.userId}@company.internal`,
-  },
-  users: repositories.users,
-  tokenStore: createMongoosePasswordResetTokenStore({ connection: conn }),
-  refreshTokenStore: repositories.refreshTokenStore,
-  mailProvider: new HttpMailApiProvider({
-    apiUrl: 'https://mail-gateway.company.internal/v1/send',
-    apiKey: process.env.MAIL_API_KEY!,
-    from: 'no-reply@company.internal',
-  }),
-  logger: myHostLogger,
+    config: {
+        enabled: true,
+        tokenTtlMinutes: 30,
+        resetUrlBase: "https://portal.company.internal/reset-password",
+        // 기본값 `${user.userId}@${mailFixedDomain}` 대신 커스텀 리졸버·템플릿 주입 가능
+        resolveRecipient: (user) => `${user.userId}@company.internal`,
+    },
+    users: repositories.users,
+    tokenStore: createMongoosePasswordResetTokenStore({ connection: conn }),
+    refreshTokenStore: repositories.refreshTokenStore,
+    mailProvider: new HttpMailApiProvider({
+        apiUrl: "https://mail-gateway.company.internal/v1/send",
+        apiKey: process.env.MAIL_API_KEY!,
+        from: "no-reply@company.internal",
+    }),
+    logger: myHostLogger,
 });
 
-app.use('/api/v1/auth/password-reset', createPasswordResetRouter({ service: resetService }));
+app.use("/api/v1/auth/password-reset", createPasswordResetRouter({ service: resetService }));
 ```
 
 ### 3. 호스트 시딩·스냅샷 운영 스크립트 (`auth-framework/cli`)
@@ -202,60 +198,55 @@ app.use('/api/v1/auth/password-reset', createPasswordResetRouter({ service: rese
 권한 셋과 역할 프리셋은 호스트 앱이 단독 소유하며, `auth-framework/cli`의 프로그래매틱 함수를 호출해 DB에 반영합니다.
 
 ```ts
-import { DEFAULT_AUTH_PERMISSIONS, type PermissionItem } from 'auth-framework/core';
-import { appendPermissionSnapshot, initPermissionSnapshot, seedRoles, seedUsers } from 'auth-framework/cli';
+import { DEFAULT_AUTH_PERMISSIONS, type PermissionItem } from "auth-framework/core";
+import { appendPermissionSnapshot, initPermissionSnapshot, seedRoles, seedUsers } from "auth-framework/cli";
 
 const APP_PERMISSIONS: readonly PermissionItem[] = [
-  ...DEFAULT_AUTH_PERMISSIONS,
-  {
-    key: 'orders:read',
-    resource: 'orders',
-    action: 'read',
-    category: 'orders',
-    description: '주문 조회',
-  },
+    ...DEFAULT_AUTH_PERMISSIONS,
+    {
+        key: "orders:read",
+        resource: "orders",
+        action: "read",
+        category: "orders",
+        description: "주문 조회",
+    },
 ];
 
 await initPermissionSnapshot({ permissionSnapshots: repositories.permissionSnapshots }, APP_PERMISSIONS);
 // 이후 권한 변경 시:
-await appendPermissionSnapshot(
-  { permissionSnapshots: repositories.permissionSnapshots },
-  APP_PERMISSIONS,
-  { note: '주문 조회 권한 추가' },
-);
-await seedRoles(
-  { roles: repositories.roles, permissionSnapshots: repositories.permissionSnapshots },
-  [
+await appendPermissionSnapshot({ permissionSnapshots: repositories.permissionSnapshots }, APP_PERMISSIONS, {
+    note: "주문 조회 권한 추가",
+});
+await seedRoles({ roles: repositories.roles, permissionSnapshots: repositories.permissionSnapshots }, [
     {
-      code: 'SUPER_ADMIN',
-      name: 'Super Administrator',
-      description: '전체 권한',
-      permissionKeys: APP_PERMISSIONS.map((item) => item.key),
-      isSystem: true,
+        code: "SUPER_ADMIN",
+        name: "Super Administrator",
+        description: "전체 권한",
+        permissionKeys: APP_PERMISSIONS.map((item) => item.key),
+        isSystem: true,
     },
     {
-      code: 'USER',
-      name: 'Standard User',
-      description: '기본 사용자',
-      permissionKeys: ['orders:read'],
-      isSystem: true,
+        code: "USER",
+        name: "Standard User",
+        description: "기본 사용자",
+        permissionKeys: ["orders:read"],
+        isSystem: true,
     },
-  ],
-);
+]);
 ```
 
 ### 4. DB 없는 단위·통합 테스트 (`auth-framework/testing`)
 
 ```ts
-import { createAuthKit } from 'auth-framework';
-import { createInMemoryRepositories, createTestAccessToken, noopLogger } from 'auth-framework/testing';
+import { createAuthKit } from "auth-framework";
+import { createInMemoryRepositories, createTestAccessToken, noopLogger } from "auth-framework/testing";
 
 const repos = createInMemoryRepositories();
 const authKit = createAuthKit({
-  jwt: { accessSecret: 'test-secret-key-at-least-32-chars!!', accessExpiresIn: '15m' },
-  refreshToken: { ttlDays: 7, transport: 'body' },
-  repositories: repos,
-  logger: noopLogger,
+    jwt: { accessSecret: "test-secret-key-at-least-32-chars!!", accessExpiresIn: "15m" },
+    refreshToken: { ttlDays: 7, transport: "body" },
+    repositories: repos,
+    logger: noopLogger,
 });
 ```
 
@@ -264,32 +255,35 @@ const authKit = createAuthKit({
 ## 확장 가이드
 
 ### 1. 커스텀 `UserRepository<TUser>` & `RbacCacheAdapter`
+
 - 호스트 고유 사용자 스키마(예: `tenantId`, `employeeNo`)가 필요하면 `CoreUser`를 확장한 `AppUser` 타입과 `UserRepository<AppUser, ...>` 구현체를 작성해 `createAuthKit`에 주입합니다.
 - 기본 RBAC 평가는 즉시 권한 회수를 보장하기 위해 매 요청 실시간 조회를 수행합니다. 고트래픽 환경에서는 `RbacCacheAdapter`를 주입해 최신 스냅샷·역할 조회를 캐싱할 수 있으며(`null` 반환 = 스냅샷 없음 캐시 히트, `undefined` 반환 = 캐시 미스), 역할 수정/삭제 및 스냅샷 append 시 `invalidate*` 훅이 자동 호출됩니다.
 
 ### 2. `RefreshTokenStore`의 Redis 전환 가이드
+
 인증 비즈니스 로직(`AuthService`, `UsersService`, `PasswordResetService`)은 `auth-framework/core`의 `RefreshTokenStore` 인터페이스에만 의존하며, 모든 ID는 `string`입니다.
 
-| `RefreshTokenRecord` 조회 패턴 | 권장 Redis 키 구조 | 자료형 / TTL 전략 |
-| --- | --- | --- |
-| 단건 레코드 (`tokenId`) | `rt:id:<tokenId>` | Hash + `PXAT <expiresAtMs>` |
-| 해시 역조회 (`findByTokenHash`) | `rt:hash:<tokenHash>` | String → `<tokenId>` + `PXAT <expiresAtMs>` |
-| Rotation 체인 (`revokeFamily`) | `rt:family:<familyId>` | Set (`<tokenId>` 목록) + 패밀리 만료 시점 `PXAT` 갱신 |
-| 사용자 전체 세션 (`revokeAllByUserId`) | `rt:user:<userId>` | Set (`<tokenId>` 목록) |
+| `RefreshTokenRecord` 조회 패턴         | 권장 Redis 키 구조     | 자료형 / TTL 전략                                     |
+| -------------------------------------- | ---------------------- | ----------------------------------------------------- |
+| 단건 레코드 (`tokenId`)                | `rt:id:<tokenId>`      | Hash + `PXAT <expiresAtMs>`                           |
+| 해시 역조회 (`findByTokenHash`)        | `rt:hash:<tokenHash>`  | String → `<tokenId>` + `PXAT <expiresAtMs>`           |
+| Rotation 체인 (`revokeFamily`)         | `rt:family:<familyId>` | Set (`<tokenId>` 목록) + 패밀리 만료 시점 `PXAT` 갱신 |
+| 사용자 전체 세션 (`revokeAllByUserId`) | `rt:user:<userId>`     | Set (`<tokenId>` 목록)                                |
 
 `RedisRefreshTokenStore implements RefreshTokenStore`를 구현(`rotate()`는 Lua 스크립트로 원자적 check-and-rotate 수행, 경합 시 `AppError(401, ErrorCode.AUTH_TOKEN_REUSE_DETECTED)` throw)한 뒤 `createAuthKit({ repositories: { ..., refreshTokenStore } })`에 주입하면 됩니다.
 
 ### 3. `HttpMailApiProvider` 사내 Mail API 커스터마이징
+
 `HttpMailApiProvider`는 기본 헤더(`Authorization: Bearer <apiKey>`)와 기본 JSON 바디(`{ from, to, subject, html }`) 외에 `headers` 및 `buildPayload(message)` 옵션을 제공하므로 사내 Mail API 규격에 맞춰 코드 수정 없이 매핑할 수 있습니다.
 
 ### 4. `REFRESH_TOKEN_TRANSPORT` (`body` vs `cookie`)
 
-| 항목 | `transport: 'body'` | `transport: 'cookie'` |
-| --- | --- | --- |
-| 로그인/리프레시 응답 | `data.refreshToken` 필드로 반환 | `Set-Cookie` 헤더로 발급 (`data.refreshToken` 생략) |
-| `/refresh`, `/logout` 요청 | JSON body `{ "refreshToken": "..." }` | `Cookie` 헤더에서 자동 추출 |
-| 쿠키 속성 | 해당 없음 | `HttpOnly`, `Path` (`cookie.path` 설정값), `Secure`, `SameSite`, 선택 `Domain` |
-| 실패 시 정리 | 해당 없음 | `/refresh` `401` 실패 시(`AUTH_TOKEN_MISSING` 제외), 로그아웃, 비번 변경/초기화 시 쿠키 즉시 삭제 |
+| 항목                       | `transport: 'body'`                   | `transport: 'cookie'`                                                                             |
+| -------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| 로그인/리프레시 응답       | `data.refreshToken` 필드로 반환       | `Set-Cookie` 헤더로 발급 (`data.refreshToken` 생략)                                               |
+| `/refresh`, `/logout` 요청 | JSON body `{ "refreshToken": "..." }` | `Cookie` 헤더에서 자동 추출                                                                       |
+| 쿠키 속성                  | 해당 없음                             | `HttpOnly`, `Path` (`cookie.path` 설정값), `Secure`, `SameSite`, 선택 `Domain`                    |
+| 실패 시 정리               | 해당 없음                             | `/refresh` `401` 실패 시(`AUTH_TOKEN_MISSING` 제외), 로그아웃, 비번 변경/초기화 시 쿠키 즉시 삭제 |
 
 > `sameSite: 'none'` 사용 시 브라우저 정책에 따라 HTTPS 환경에서 `secure: true`로 설정해야 합니다.
 
@@ -358,26 +352,26 @@ npm run permissions:append -- --note "감사 로그 조회(audit:read) 권한 �
 
 ### 5. 참조 앱 API 엔드포인트 요약
 
-| 그룹 | Method & Path | 인증 / 필요 권한 | 설명 |
-| --- | --- | --- | --- |
-| System | `GET /health` | 공개 | 서버 및 MongoDB 연결 상태 |
-| Docs | `GET /api-docs`, `GET /api-docs.json` | 공개 (`ENABLE_SWAGGER=true`) | Swagger UI 및 OpenAPI 3.1 JSON |
-| Auth | `POST /api/v1/auth/signup` | 공개 | 회원가입 요청 (`PENDING` 생성) |
-| Auth | `POST /api/v1/auth/login` | 공개 | 로그인 및 Access/Refresh 토큰 발급 |
-| Auth | `POST /api/v1/auth/refresh` | 공개 (Refresh Token) | Refresh Token 회전 및 재발급 |
-| Auth | `POST /api/v1/auth/logout` | Refresh Token (멱등) | 현재 기기 세션 폐기 |
-| Auth | `POST /api/v1/auth/logout-all` | 인증 (`ACTIVE`) | `tokenVersion` 증가 + 전체 기기 세션 폐기 |
-| Reset | `POST /api/v1/auth/password-reset/request` | 공개 (토글) | 이메일 비밀번호 초기화 요청 |
-| Reset | `POST /api/v1/auth/password-reset/confirm` | 공개 (토글) | 1회용 토큰으로 비밀번호 재설정 확정 |
-| Self | `GET /api/v1/users/me` | 인증 (`ACTIVE`) | 본인 프로필, 활성 역할 및 유효 권한 조회 |
-| Self | `PATCH /api/v1/users/me/password` | 인증 (`ACTIVE`) | 본인 비밀번호 변경 + 기존 세션 전체 무효화 |
-| Admin-Users | `GET /api/v1/users`, `GET /api/v1/users/:id` | `users:read` | 사용자 목록·상세 조회 |
-| Admin-Users | `PATCH /api/v1/users/:id/approval` | `users:approve` | 회원가입 승인(`APPROVE`) 또는 거절(`REJECT`) |
-| Admin-Users | `PATCH /api/v1/users/:id` | `users:update` | 사용자 사내 정보(`org`, `partname`) 수정 |
-| Admin-Users | `DELETE /api/v1/users/:id` | `users:delete` | 사용자 Soft 삭제 + 즉시 세션 무효화 |
-| Admin-Users | `POST /api/v1/users/:id/roles`, `DELETE /api/v1/users/:id/roles/:roleId` | `users:roles:assign` | 사용자 역할 부여 및 회수 |
-| Admin-Roles | `GET/POST /api/v1/roles`, `GET/PATCH/DELETE /api/v1/roles/:id` | `roles:read`/`create`/`update`/`delete` | 역할 CRUD 및 Soft 삭제 (`?force=true`, 시스템 역할 보호) |
-| Admin-Perms | `GET /api/v1/permissions`, `GET /api/v1/permissions/snapshots` | `permissions:read` | DB 최신 스냅샷 및 버전 이력 조회 |
+| 그룹        | Method & Path                                                            | 인증 / 필요 권한                        | 설명                                                     |
+| ----------- | ------------------------------------------------------------------------ | --------------------------------------- | -------------------------------------------------------- |
+| System      | `GET /health`                                                            | 공개                                    | 서버 및 MongoDB 연결 상태                                |
+| Docs        | `GET /api-docs`, `GET /api-docs.json`                                    | 공개 (`ENABLE_SWAGGER=true`)            | Swagger UI 및 OpenAPI 3.1 JSON                           |
+| Auth        | `POST /api/v1/auth/signup`                                               | 공개                                    | 회원가입 요청 (`PENDING` 생성)                           |
+| Auth        | `POST /api/v1/auth/login`                                                | 공개                                    | 로그인 및 Access/Refresh 토큰 발급                       |
+| Auth        | `POST /api/v1/auth/refresh`                                              | 공개 (Refresh Token)                    | Refresh Token 회전 및 재발급                             |
+| Auth        | `POST /api/v1/auth/logout`                                               | Refresh Token (멱등)                    | 현재 기기 세션 폐기                                      |
+| Auth        | `POST /api/v1/auth/logout-all`                                           | 인증 (`ACTIVE`)                         | `tokenVersion` 증가 + 전체 기기 세션 폐기                |
+| Reset       | `POST /api/v1/auth/password-reset/request`                               | 공개 (토글)                             | 이메일 비밀번호 초기화 요청                              |
+| Reset       | `POST /api/v1/auth/password-reset/confirm`                               | 공개 (토글)                             | 1회용 토큰으로 비밀번호 재설정 확정                      |
+| Self        | `GET /api/v1/users/me`                                                   | 인증 (`ACTIVE`)                         | 본인 프로필, 활성 역할 및 유효 권한 조회                 |
+| Self        | `PATCH /api/v1/users/me/password`                                        | 인증 (`ACTIVE`)                         | 본인 비밀번호 변경 + 기존 세션 전체 무효화               |
+| Admin-Users | `GET /api/v1/users`, `GET /api/v1/users/:id`                             | `users:read`                            | 사용자 목록·상세 조회                                    |
+| Admin-Users | `PATCH /api/v1/users/:id/approval`                                       | `users:approve`                         | 회원가입 승인(`APPROVE`) 또는 거절(`REJECT`)             |
+| Admin-Users | `PATCH /api/v1/users/:id`                                                | `users:update`                          | 사용자 사내 정보(`org`, `partname`) 수정                 |
+| Admin-Users | `DELETE /api/v1/users/:id`                                               | `users:delete`                          | 사용자 Soft 삭제 + 즉시 세션 무효화                      |
+| Admin-Users | `POST /api/v1/users/:id/roles`, `DELETE /api/v1/users/:id/roles/:roleId` | `users:roles:assign`                    | 사용자 역할 부여 및 회수                                 |
+| Admin-Roles | `GET/POST /api/v1/roles`, `GET/PATCH/DELETE /api/v1/roles/:id`           | `roles:read`/`create`/`update`/`delete` | 역할 CRUD 및 Soft 삭제 (`?force=true`, 시스템 역할 보호) |
+| Admin-Perms | `GET /api/v1/permissions`, `GET /api/v1/permissions/snapshots`           | `permissions:read`                      | DB 최신 스냅샷 및 버전 이력 조회                         |
 
 ---
 

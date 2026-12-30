@@ -101,6 +101,11 @@
     "build:reference-app": "tsc -p examples/reference-app/tsconfig.json",
     "start": "tsx examples/reference-app/src/server.ts",
     "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "prepare": "husky",
     "test": "vitest run",
     "test:watch": "vitest",
     "permissions:init": "tsx examples/reference-app/src/scripts/permissions-init.ts",
@@ -125,6 +130,7 @@
   },
   "devDependencies": {
     "@asteasolutions/zod-to-openapi": "^9.3.0",
+    "@eslint/js": "^10.0.1",
     "@types/cookie-parser": "^1.4.10",
     "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.10",
@@ -133,17 +139,35 @@
     "@types/swagger-ui-express": "^4.1.8",
     "dotenv": "^18.0.10",
     "esbuild": "^0.28.2",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-plugin-security": "^4.2.1",
+    "eslint-plugin-sonarjs": "^4.2.3",
     "express": "^5.3.0",
+    "globals": "^17.15.1",
     "helmet": "^9.0.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.7.1",
     "mongodb-memory-server": "^12.1.0",
     "mongoose": "^9.13.7",
+    "prettier": "^3.10.3",
     "supertest": "^7.3.2",
     "swagger-ui-express": "^5.0.1",
     "tsx": "^4.23.18",
-    "typescript": "^7.1.2",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.79.0",
     "vitest": "^5.1.2",
     "winston": "^3.19.0",
     "zod": "^4.6.7"
+  },
+  "lint-staged": {
+    "*.{ts,mts,cts,js,mjs,cjs}": [
+      "eslint --fix",
+      "prettier --write"
+    ],
+    "*.{json,jsonc,yml,yaml,md}": [
+      "prettier --write"
+    ]
   },
   "allowScripts": {
     "@scarf/scarf@1.4.0": true,
