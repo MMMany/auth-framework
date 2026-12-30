@@ -1,15 +1,14 @@
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createApp } from '../../src/app.js';
-import { loadEnv, type AppEnv } from '../../src/config/env.js';
-import { MongoRefreshTokenStore } from '../../src/modules/auth/mongo-refresh-token.store.js';
-import { PERMISSION_CATALOG } from '../../src/modules/permissions/permissions.registry.js';
-import { RoleModel } from '../../src/modules/roles/role.model.js';
-import { UserModel } from '../../src/modules/users/user.model.js';
-import { initPermissionSnapshot } from '../../src/scripts/permissions-init.js';
-import { seedInitialRoles } from '../../src/scripts/seed-roles.js';
-import { ErrorCode } from '../../src/shared/errors/app-error.js';
-import { hashPassword } from '../../src/shared/security/password.js';
+import { createApp } from '../../examples/reference-app/src/app.js';
+import { loadEnv, type AppEnv } from '../../examples/reference-app/src/config/env.js';
+import { PERMISSION_CATALOG } from '../../examples/reference-app/src/permissions/catalog.js';
+import { initPermissionSnapshot } from '../../examples/reference-app/src/scripts/permissions-init.js';
+import { seedInitialRoles } from '../../examples/reference-app/src/scripts/seed-roles.js';
+import { ErrorCode, hashPassword } from '../../src/core/index.js';
+import { createMongooseModels, createMongooseRepositories } from '../../src/mongoose/index.js';
+
+const { RoleModel, UserModel } = createMongooseModels();
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from '../setup/mongo-memory.js';
 
 function makeTestEnv(overrides: Record<string, string | undefined> = {}): AppEnv {
@@ -40,7 +39,10 @@ describe('User self-service endpoints (/api/v1/users/me)', () => {
     await seedInitialRoles();
 
     env = makeTestEnv();
-    app = createApp({ env, refreshTokenStore: new MongoRefreshTokenStore() });
+    app = createApp({
+      env,
+      refreshTokenStore: createMongooseRepositories().refreshTokenStore,
+    });
   });
 
   afterAll(async () => {
@@ -249,7 +251,10 @@ describe('User self-service endpoints (/api/v1/users/me)', () => {
       COOKIE_SECURE: 'true',
       COOKIE_SAME_SITE: 'strict',
     });
-    const cookieApp = createApp({ env: cookieEnv, refreshTokenStore: new MongoRefreshTokenStore() });
+    const cookieApp = createApp({
+      env: cookieEnv,
+      refreshTokenStore: createMongooseRepositories().refreshTokenStore,
+    });
 
     const loginRes = await request(cookieApp).post('/api/v1/auth/login').send({
       userId: 'cookie.pw',

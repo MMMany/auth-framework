@@ -3,29 +3,26 @@ import path from 'node:path';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from '../setup/mongo-memory.js';
-import {
-  PermissionSnapshotModel,
-  type PermissionItem,
-} from '../../src/modules/permissions/permission-snapshot.model.js';
-import { RoleModel } from '../../src/modules/roles/role.model.js';
-import { UserModel } from '../../src/modules/users/user.model.js';
-import { verifyPassword } from '../../src/shared/security/password.js';
+import { verifyPassword, type PermissionItem } from '../../src/core/index.js';
+import { createMongooseModels } from '../../src/mongoose/index.js';
 import {
   PERMISSION_CATALOG,
   computePermissionsChecksum,
-} from '../../src/modules/permissions/permissions.registry.js';
+} from '../../examples/reference-app/src/permissions/catalog.js';
 import {
   INITIAL_ROLE_PRESETS,
   SYSTEM_ROLE_CODES,
-} from '../../src/modules/roles/roles.presets.js';
-import { initPermissionSnapshot } from '../../src/scripts/permissions-init.js';
-import { appendPermissionSnapshot } from '../../src/scripts/permissions-append.js';
-import { seedInitialRoles } from '../../src/scripts/seed-roles.js';
+} from '../../examples/reference-app/src/roles/presets.js';
+import { initPermissionSnapshot } from '../../examples/reference-app/src/scripts/permissions-init.js';
+import { appendPermissionSnapshot } from '../../examples/reference-app/src/scripts/permissions-append.js';
+import { seedInitialRoles } from '../../examples/reference-app/src/scripts/seed-roles.js';
 import {
   parseSeedUsersCliArgs,
   parseSeedUsersFile,
   seedUsers,
-} from '../../src/scripts/seed-users.js';
+} from '../../examples/reference-app/src/scripts/seed-users.js';
+
+const { PermissionSnapshotModel, RoleModel, UserModel } = createMongooseModels();
 
 const EXPECTED_INITIAL_KEYS = [
   'users:read',

@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { hashPassword, verifyPassword } from '../../src/shared/security/password.js';
-import { sha256Hex, generateRandomToken } from '../../src/shared/security/hash.js';
+import {
+  generateRandomToken,
+  hashPassword,
+  sha256Hex,
+  verifyPassword,
+} from '../../src/core/index.js';
 
 describe('password & hash utilities', () => {
   it('hashes with scrypt and verifies matching password while rejecting wrong or malformed hashes', async () => {

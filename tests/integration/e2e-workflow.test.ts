@@ -1,15 +1,15 @@
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp } from '../../src/app.js';
-import { loadEnv, type AppEnv } from '../../src/config/env.js';
-import { MongoRefreshTokenStore } from '../../src/modules/auth/mongo-refresh-token.store.js';
-import { PERMISSION_CATALOG } from '../../src/modules/permissions/permissions.registry.js';
-import { appendPermissionSnapshot } from '../../src/scripts/permissions-append.js';
-import { initPermissionSnapshot } from '../../src/scripts/permissions-init.js';
-import { seedUsers } from '../../src/scripts/seed-users.js';
-import { seedInitialRoles } from '../../src/scripts/seed-roles.js';
-import { ErrorCode } from '../../src/shared/errors/app-error.js';
-import type { MailMessage, MailProvider } from '../../src/shared/mail/mail-provider.js';
+import { createApp } from '../../examples/reference-app/src/app.js';
+import { loadEnv, type AppEnv } from '../../examples/reference-app/src/config/env.js';
+import { PERMISSION_CATALOG } from '../../examples/reference-app/src/permissions/catalog.js';
+import { appendPermissionSnapshot } from '../../examples/reference-app/src/scripts/permissions-append.js';
+import { initPermissionSnapshot } from '../../examples/reference-app/src/scripts/permissions-init.js';
+import { seedUsers } from '../../examples/reference-app/src/scripts/seed-users.js';
+import { seedInitialRoles } from '../../examples/reference-app/src/scripts/seed-roles.js';
+import { ErrorCode } from '../../src/core/index.js';
+import { createMongooseRepositories } from '../../src/mongoose/index.js';
+import type { MailMessage, MailProvider } from '../../src/password-reset/index.js';
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from '../setup/mongo-memory.js';
 
 function makeTestEnv(overrides: Record<string, string | undefined> = {}): AppEnv {
@@ -64,7 +64,7 @@ describe('End-to-end Auth & RBAC workflow', () => {
     };
     app = createApp({
       env,
-      refreshTokenStore: new MongoRefreshTokenStore(),
+      refreshTokenStore: createMongooseRepositories().refreshTokenStore,
       mailProvider,
     });
   });

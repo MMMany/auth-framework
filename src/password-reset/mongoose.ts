@@ -126,9 +126,9 @@ export class MongoosePasswordResetTokenStore implements PasswordResetTokenStore 
   }
 }
 
-export function createMongoosePasswordResetTokenStore(
+export function createPasswordResetTokenModel(
   options?: MongoosePasswordResetTokenStoreOptions,
-): MongoosePasswordResetTokenStore {
+): Model<PasswordResetTokenDoc> {
   const connection = options?.connection ?? mongoose.connection;
   const collectionName = options?.collectionName ?? DEFAULT_COLLECTION_NAME;
   const modelName = options?.modelName ?? DEFAULT_MODEL_NAME;
@@ -136,13 +136,18 @@ export function createMongoosePasswordResetTokenStore(
   const existing = connection.models[modelName] as
     | Model<PasswordResetTokenDoc>
     | undefined;
-  const model =
+  return (
     existing ??
     connection.model<PasswordResetTokenDoc>(
       modelName,
       createPasswordResetTokenSchema(collectionName),
       collectionName,
-    );
+    )
+  );
+}
 
-  return new MongoosePasswordResetTokenStore(model);
+export function createMongoosePasswordResetTokenStore(
+  options?: MongoosePasswordResetTokenStoreOptions,
+): MongoosePasswordResetTokenStore {
+  return new MongoosePasswordResetTokenStore(createPasswordResetTokenModel(options));
 }

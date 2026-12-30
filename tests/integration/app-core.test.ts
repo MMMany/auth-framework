@@ -5,15 +5,19 @@ import mongoose from 'mongoose';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { createApp } from '../../src/app.js';
-import { loadEnv, type AppEnv } from '../../src/config/env.js';
-import { AppError, ErrorCode } from '../../src/shared/errors/app-error.js';
-import { createErrorHandler, notFoundHandler } from '../../src/shared/http/error-handler.js';
-import { requestIdMiddleware } from '../../src/shared/http/request-id.js';
-import { createRequestLoggerMiddleware } from '../../src/shared/http/request-logger.js';
-import { sendSuccess } from '../../src/shared/http/response.js';
-import { validateRequest } from '../../src/shared/http/validate.js';
-import { createLogger } from '../../src/shared/logger/logger.js';
+import { createApp } from '../../examples/reference-app/src/app.js';
+import { loadEnv, type AppEnv } from '../../examples/reference-app/src/config/env.js';
+import { createRequestLoggerMiddleware } from '../../examples/reference-app/src/http/request-logger.js';
+import { createLogger } from '../../examples/reference-app/src/logger/winston-logger.js';
+import { AppError, ErrorCode } from '../../src/core/index.js';
+import {
+  createErrorHandler,
+  getValidated,
+  notFoundHandler,
+  requestIdMiddleware,
+  sendSerializedSuccess,
+  validateRequest,
+} from '../../src/express/index.js';
 
 function createMemoryStream() {
   const chunks: string[] = [];
@@ -209,7 +213,6 @@ describe('App core middleware, HTTP request logger & OpenAPI', () => {
 
 describe('validateRequest middleware', () => {
   function createValidationTestApp() {
-    const env = makeTestEnv();
     const logger = createLogger({ nodeEnv: 'test' });
     const app = express();
     app.use(express.json());
@@ -231,15 +234,15 @@ describe('validateRequest middleware', () => {
       '/items/:id',
       validateRequest({ body: bodySchema, query: querySchema, params: paramsSchema }),
       (req, res) => {
-        sendSuccess(res, {
-          validated: req.validated,
+        sendSerializedSuccess(res, {
+          validated: getValidated(req),
           body: req.body,
         });
       },
     );
 
     app.use(notFoundHandler);
-    app.use(createErrorHandler(logger, env));
+    app.use(createErrorHandler(logger));
     return app;
   }
 
@@ -294,9 +297,8 @@ describe('validateRequest middleware', () => {
 });
 
 describe('errorHandler middleware', () => {
-  function createErrorTestApp(nodeEnv: AppEnv['NODE_ENV'] = 'production') {
+  function createErrorTestApp(_nodeEnv: AppEnv['NODE_ENV'] = 'production') {
     const capture = createMemoryStream();
-    const env = makeTestEnv({ NODE_ENV: nodeEnv });
     const logger = createLogger({
       nodeEnv: 'production',
       logLevel: 'debug',
@@ -330,7 +332,7 @@ describe('errorHandler middleware', () => {
     });
 
     app.post('/err/json', (req, res) => {
-      sendSuccess(res, { body: req.body });
+      sendSerializedSuccess(res, { body: req.body });
     });
 
     app.get('/err/unexpected', () => {
@@ -350,7 +352,7 @@ describe('errorHandler middleware', () => {
     });
 
     app.use(notFoundHandler);
-    app.use(createErrorHandler(logger, env));
+    app.use(createErrorHandler(logger));
     return { app, capture };
   }
 

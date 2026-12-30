@@ -19,6 +19,7 @@ export interface PasswordResetRouterDependencies<TUser extends CoreUser = CoreUs
   passwordSchema?: z.ZodType<string>;
   userIdSchema?: z.ZodType<string>;
   serializeSuccess?: PasswordResetSuccessSerializer;
+  onConfirmSuccess?: (res: Response) => void;
 }
 
 function defaultSerializeSuccess(res: Response, data: unknown, statusCode = 200): void {
@@ -113,6 +114,7 @@ export function createPasswordResetRouter<TUser extends CoreUser = CoreUser>(
         parsed.data.token,
         parsed.data.newPassword,
       );
+      deps.onConfirmSuccess?.(res);
       serializeSuccess(res, result, 200);
     } catch (error) {
       next(error);

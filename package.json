@@ -7,17 +7,17 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "dev": "tsx watch src/server.ts",
+    "dev": "tsx watch examples/reference-app/src/server.ts",
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/server.js",
+    "start": "tsx examples/reference-app/src/server.ts",
     "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "permissions:init": "tsx src/scripts/permissions-init.ts",
-    "permissions:append": "tsx src/scripts/permissions-append.ts",
-    "seed:roles": "tsx src/scripts/seed-roles.ts",
-    "seed:users": "tsx src/scripts/seed-users.ts",
-    "docs:openapi": "tsx src/scripts/export-openapi.ts"
+    "permissions:init": "tsx examples/reference-app/src/scripts/permissions-init.ts",
+    "permissions:append": "tsx examples/reference-app/src/scripts/permissions-append.ts",
+    "seed:roles": "tsx examples/reference-app/src/scripts/seed-roles.ts",
+    "seed:users": "tsx examples/reference-app/src/scripts/seed-users.ts",
+    "docs:openapi": "tsx examples/reference-app/src/scripts/export-openapi.ts"
   },
   "dependencies": {
     "@asteasolutions/zod-to-openapi": "^9.3.0",

@@ -2,21 +2,29 @@ import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createApp } from '../../src/app.js';
-import { loadEnv, type AppEnv } from '../../src/config/env.js';
-import { MongoRefreshTokenStore } from '../../src/modules/auth/mongo-refresh-token.store.js';
-import { PermissionSnapshotModel } from '../../src/modules/permissions/permission-snapshot.model.js';
-import { PERMISSION_CATALOG } from '../../src/modules/permissions/permissions.registry.js';
-import { RoleModel } from '../../src/modules/roles/role.model.js';
-import { SYSTEM_ROLE_CODES } from '../../src/modules/roles/roles.presets.js';
-import { UserModel } from '../../src/modules/users/user.model.js';
-import { appendPermissionSnapshot } from '../../src/scripts/permissions-append.js';
-import { initPermissionSnapshot } from '../../src/scripts/permissions-init.js';
-import { seedInitialRoles } from '../../src/scripts/seed-roles.js';
-import { AppError, ErrorCode } from '../../src/shared/errors/app-error.js';
-import { createErrorHandler } from '../../src/shared/http/error-handler.js';
-import { createLogger } from '../../src/shared/logger/logger.js';
-import { hashPassword } from '../../src/shared/security/password.js';
+import { createApp } from '../../examples/reference-app/src/app.js';
+import { loadEnv, type AppEnv } from '../../examples/reference-app/src/config/env.js';
+import { createLogger } from '../../examples/reference-app/src/logger/winston-logger.js';
+import { PERMISSION_CATALOG } from '../../examples/reference-app/src/permissions/catalog.js';
+import { SYSTEM_ROLE_CODES } from '../../examples/reference-app/src/roles/presets.js';
+import { appendPermissionSnapshot } from '../../examples/reference-app/src/scripts/permissions-append.js';
+import { initPermissionSnapshot } from '../../examples/reference-app/src/scripts/permissions-init.js';
+import { seedInitialRoles } from '../../examples/reference-app/src/scripts/seed-roles.js';
+import {
+  AppError,
+  DEFAULT_AUTH_ROUTE_PERMISSIONS,
+  ErrorCode,
+  PermissionsService,
+  hashPassword,
+} from '../../src/core/index.js';
+import {
+  createErrorHandler,
+  createPermissionsRouter,
+  setAuthContext,
+} from '../../src/express/index.js';
+import { createMongooseModels, createMongooseRepositories } from '../../src/mongoose/index.js';
+
+const { PermissionSnapshotModel, RoleModel, UserModel } = createMongooseModels();
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from '../setup/mongo-memory.js';
 
 function makeTestEnv(overrides: Record<string, string | undefined> = {}): AppEnv {
@@ -89,7 +97,10 @@ describe('Admin roles & permissions endpoints (/api/v1/permissions, /api/v1/role
     defaultUserRoleId = defaultUserRole._id.toString();
 
     env = makeTestEnv();
-    app = createApp({ env, refreshTokenStore: new MongoRefreshTokenStore() });
+    app = createApp({
+      env,
+      refreshTokenStore: createMongooseRepositories().refreshTokenStore,
+    });
 
     const admin = await createActiveUser({
       userId: 'super.admin',
@@ -149,27 +160,50 @@ describe('Admin roles & permissions endpoints (/api/v1/permissions, /api/v1/role
     it('returns 404 PERMISSION_SNAPSHOT_NOT_FOUND when no snapshot exists in DB', async () => {
       await PermissionSnapshotModel.deleteMany({});
 
-      // Import service & controller dynamically to verify DB-only snapshot lookup
-      const { PermissionsService } = await import(
-        '../../src/modules/permissions/permissions.service.js'
-      );
-      const { createPermissionsController } = await import(
-        '../../src/modules/permissions/permissions.controller.js'
-      );
-
       const logger = createLogger({ nodeEnv: 'test' });
-      const service = new PermissionsService({ logger });
+      const repos = createMongooseRepositories();
+      const service = new PermissionsService({
+        permissionSnapshots: repos.permissionSnapshots,
+        logger,
+      });
 
       await expect(service.getLatestSnapshot()).rejects.toMatchObject({
         statusCode: 404,
         code: ErrorCode.PERMISSION_SNAPSHOT_NOT_FOUND,
       } satisfies Partial<AppError>);
 
-      // Also verify HTTP envelope via controller + errorHandler
+      // Also verify HTTP envelope via router + errorHandler
       const miniApp = express();
-      const controller = createPermissionsController(service);
-      miniApp.get('/permissions', controller.getLatestPermissions);
-      miniApp.use(createErrorHandler(logger, env));
+      const permissionsRouter = createPermissionsRouter({
+        permissionsService: service,
+        authenticate: (req, _res, next) => {
+          setAuthContext(req, {
+            id: adminUserId,
+            userId: 'super.admin',
+            user: {
+              id: adminUserId,
+              userId: 'super.admin',
+              passwordHash: '',
+              status: 'ACTIVE',
+              rejectedReason: null,
+              approvedBy: null,
+              approvedAt: null,
+              roleIds: [],
+              tokenVersion: 0,
+              deletedAt: null,
+              deletedBy: null,
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            },
+            roleCodes: ['SUPER_ADMIN'],
+            permissions: new Set(['permissions:read']),
+          });
+          next();
+        },
+        routePermissions: DEFAULT_AUTH_ROUTE_PERMISSIONS,
+      });
+      miniApp.use('/permissions', permissionsRouter);
+      miniApp.use(createErrorHandler(logger));
 
       const res = await request(miniApp).get('/permissions');
       expect(res.status).toBe(404);

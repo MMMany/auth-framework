@@ -1,19 +1,20 @@
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createApp } from '../../src/app.js';
-import { loadEnv, type AppEnv } from '../../src/config/env.js';
-import { MongoRefreshTokenStore } from '../../src/modules/auth/mongo-refresh-token.store.js';
-import { RefreshTokenModel } from '../../src/modules/auth/refresh-token.model.js';
-import type { RefreshTokenStore } from '../../src/modules/auth/refresh-token.store.js';
-import { PERMISSION_CATALOG } from '../../src/modules/permissions/permissions.registry.js';
-import { RoleModel } from '../../src/modules/roles/role.model.js';
-import { UserModel } from '../../src/modules/users/user.model.js';
-import { initPermissionSnapshot } from '../../src/scripts/permissions-init.js';
-import { seedInitialRoles } from '../../src/scripts/seed-roles.js';
-import { ErrorCode } from '../../src/shared/errors/app-error.js';
-import { signAccessToken } from '../../src/shared/security/jwt.js';
-import { hashPassword } from '../../src/shared/security/password.js';
+import { createApp } from '../../examples/reference-app/src/app.js';
+import { loadEnv, type AppEnv } from '../../examples/reference-app/src/config/env.js';
+import { PERMISSION_CATALOG } from '../../examples/reference-app/src/permissions/catalog.js';
+import { initPermissionSnapshot } from '../../examples/reference-app/src/scripts/permissions-init.js';
+import { seedInitialRoles } from '../../examples/reference-app/src/scripts/seed-roles.js';
+import {
+  ErrorCode,
+  hashPassword,
+  signAccessToken,
+  type RefreshTokenStore,
+} from '../../src/core/index.js';
+import { createMongooseModels, createMongooseRepositories } from '../../src/mongoose/index.js';
+
+const { RefreshTokenModel, RoleModel, UserModel } = createMongooseModels();
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from '../setup/mongo-memory.js';
 
 function makeTestEnv(overrides: Record<string, string | undefined> = {}): AppEnv {
@@ -86,7 +87,7 @@ describe('Auth endpoints (/api/v1/auth)', () => {
     await initPermissionSnapshot(PERMISSION_CATALOG);
     await seedInitialRoles();
 
-    store = new MongoRefreshTokenStore();
+    store = createMongooseRepositories().refreshTokenStore;
     bodyEnv = makeTestEnv({ REFRESH_TOKEN_TRANSPORT: 'body' });
     bodyApp = createApp({ env: bodyEnv, refreshTokenStore: store });
   });
@@ -555,7 +556,10 @@ describe('Auth endpoints (/api/v1/auth)', () => {
       const expiredEnv = makeTestEnv({ JWT_ACCESS_EXPIRES_IN: '-1s' });
       const expiredAt = signAccessToken(
         { sub: user._id.toString(), userId: user.userId, tv: user.tokenVersion },
-        expiredEnv,
+        {
+          accessSecret: expiredEnv.JWT_ACCESS_SECRET,
+          accessExpiresIn: expiredEnv.JWT_ACCESS_EXPIRES_IN,
+        },
       );
 
       const logoutA1 = await request(bodyApp)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateEffectivePermissions } from '../../src/modules/auth/rbac.engine.js';
+import { evaluateEffectivePermissions } from '../../src/core/index.js';
 
 describe('evaluateEffectivePermissions', () => {
   it('computes exact union of active roles intersected with latest snapshot keys and excludes removed v1 keys', () => {

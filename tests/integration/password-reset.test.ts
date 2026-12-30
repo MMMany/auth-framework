@@ -2,29 +2,31 @@ import { PassThrough } from 'node:stream';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp } from '../../src/app.js';
-import { loadEnv, type AppEnv } from '../../src/config/env.js';
-import { MongoRefreshTokenStore } from '../../src/modules/auth/mongo-refresh-token.store.js';
-import { PasswordResetTokenModel } from '../../src/modules/auth/password-reset-token.model.js';
-import { PERMISSION_CATALOG } from '../../src/modules/permissions/permissions.registry.js';
-import { UserModel } from '../../src/modules/users/user.model.js';
-import { initPermissionSnapshot } from '../../src/scripts/permissions-init.js';
-import { seedInitialRoles } from '../../src/scripts/seed-roles.js';
-import { AppError, ErrorCode } from '../../src/shared/errors/app-error.js';
-import { createLogger } from '../../src/shared/logger/logger.js';
-import { ConsoleMailProvider } from '../../src/shared/mail/console-mail-provider.js';
-import { HttpMailApiProvider } from '../../src/shared/mail/http-mail-api-provider.js';
+import { createApp } from '../../examples/reference-app/src/app.js';
+import { loadEnv, type AppEnv } from '../../examples/reference-app/src/config/env.js';
+import { createLogger } from '../../examples/reference-app/src/logger/winston-logger.js';
+import { createMailProvider } from '../../examples/reference-app/src/mail/create-mail-provider.js';
+import { PERMISSION_CATALOG } from '../../examples/reference-app/src/permissions/catalog.js';
+import { initPermissionSnapshot } from '../../examples/reference-app/src/scripts/permissions-init.js';
+import { seedInitialRoles } from '../../examples/reference-app/src/scripts/seed-roles.js';
+import { AppError, ErrorCode, hashPassword, sha256Hex } from '../../src/core/index.js';
 import {
-  createMailProvider,
+  createMongooseModels,
+  createMongooseRepositories,
+  type MongooseRefreshTokenStore,
+} from '../../src/mongoose/index.js';
+import {
+  ConsoleMailProvider,
+  HttpMailApiProvider,
+  buildDefaultPasswordResetEmail as buildPasswordResetEmail,
+  createPasswordResetTokenModel,
+  escapeHtml,
   type MailMessage,
   type MailProvider,
-} from '../../src/shared/mail/mail-provider.js';
-import {
-  buildPasswordResetEmail,
-  escapeHtml,
-} from '../../src/shared/mail/templates/password-reset.template.js';
-import { sha256Hex } from '../../src/shared/security/hash.js';
-import { hashPassword } from '../../src/shared/security/password.js';
+} from '../../src/password-reset/index.js';
+
+const { UserModel } = createMongooseModels();
+const PasswordResetTokenModel = createPasswordResetTokenModel();
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from '../setup/mongo-memory.js';
 
 function makeTestEnv(overrides: Record<string, string | undefined> = {}): AppEnv {
@@ -89,7 +91,7 @@ async function createUser(overrides: {
 }
 
 describe('Email password reset & MailProvider abstraction', () => {
-  let store: MongoRefreshTokenStore;
+  let store: MongooseRefreshTokenStore;
   let sentMessages: MailMessage[];
   let mockMailProvider: MailProvider;
   let sendSpy: ReturnType<typeof vi.fn<(message: MailMessage) => Promise<void>>>;
@@ -103,7 +105,7 @@ describe('Email password reset & MailProvider abstraction', () => {
     await initPermissionSnapshot(PERMISSION_CATALOG);
     await seedInitialRoles();
 
-    store = new MongoRefreshTokenStore();
+    store = createMongooseRepositories().refreshTokenStore;
     sentMessages = [];
     sendSpy = vi.fn(async (message: MailMessage) => {
       sentMessages.push(message);
@@ -257,7 +259,7 @@ describe('Email password reset & MailProvider abstraction', () => {
       // Create an expired token directly
       const expiredRawToken = 'expired-token-value-12345';
       await PasswordResetTokenModel.create({
-        userId: user._id,
+        userId: user._id.toString(),
         tokenHash: sha256Hex(expiredRawToken),
         usedAt: null,
         expiresAt: new Date(Date.now() - 10_000),

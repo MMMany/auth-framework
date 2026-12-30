@@ -1,6 +1,9 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { connectDatabase, disconnectDatabase } from '../../src/config/database.js';
+import {
+  connectDatabase,
+  disconnectDatabase,
+} from '../../examples/reference-app/src/config/database.js';
 
 let mongoServer: MongoMemoryServer | null = null;
 

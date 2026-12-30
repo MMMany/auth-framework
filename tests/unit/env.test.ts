@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { loadEnv } from '../../src/config/env.js';
+import { loadEnv } from '../../examples/reference-app/src/config/env.js';
 
 const BASE_REQUIRED_ENV = {
   MONGODB_URI: 'mongodb://localhost:27017/auth_test',

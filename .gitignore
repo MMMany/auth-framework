@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-reference-app/
 .env
 .env.local
 CLAUDE.local.md

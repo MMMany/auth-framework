@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from '../setup/mongo-memory.js';
-import type { RefreshTokenStore } from '../../src/modules/auth/refresh-token.store.js';
-import { MongoRefreshTokenStore } from '../../src/modules/auth/mongo-refresh-token.store.js';
-import { RefreshTokenModel } from '../../src/modules/auth/refresh-token.model.js';
+import type { RefreshTokenStore } from '../../src/core/index.js';
+import { createMongooseModels, MongooseRefreshTokenStore } from '../../src/mongoose/index.js';
+
+const { RefreshTokenModel } = createMongooseModels();
 
 describe('MongoRefreshTokenStore (RefreshTokenStore contract)', () => {
-  const store: RefreshTokenStore = new MongoRefreshTokenStore();
+  const store: RefreshTokenStore = new MongooseRefreshTokenStore(RefreshTokenModel);
 
   beforeAll(async () => {
     await startMemoryMongo();

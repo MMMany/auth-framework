@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Types } from 'mongoose';
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from '../setup/mongo-memory.js';
-import { UserModel } from '../../src/modules/users/user.model.js';
-import { PermissionSnapshotModel } from '../../src/modules/permissions/permission-snapshot.model.js';
-import { RoleModel } from '../../src/modules/roles/role.model.js';
-import { PasswordResetTokenModel } from '../../src/modules/auth/password-reset-token.model.js';
-import { RefreshTokenModel } from '../../src/modules/auth/refresh-token.model.js';
+import { createMongooseModels } from '../../src/mongoose/index.js';
+import { createPasswordResetTokenModel } from '../../src/password-reset/index.js';
+
+const { UserModel, PermissionSnapshotModel, RoleModel, RefreshTokenModel } =
+  createMongooseModels();
+const PasswordResetTokenModel = createPasswordResetTokenModel();
 
 describe('Domain models constraints & indexes', () => {
   beforeAll(async () => {
@@ -130,7 +131,7 @@ describe('Domain models constraints & indexes', () => {
   });
 
   it('PasswordResetTokenModel has unique tokenHash and TTL index on expiresAt with expireAfterSeconds: 0', async () => {
-    const userId = new Types.ObjectId();
+    const userId = new Types.ObjectId().toString();
     const expiresAt = new Date(Date.now() + 30 * 60_000);
 
     const token = await PasswordResetTokenModel.create({

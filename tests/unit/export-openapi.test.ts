@@ -6,7 +6,7 @@ import {
   DEFAULT_OPENAPI_OUTPUT_PATH,
   exportOpenApiDocument,
   parseExportOpenApiCliArgs,
-} from '../../src/scripts/export-openapi.js';
+} from '../../examples/reference-app/src/scripts/export-openapi.js';
 
 describe('export-openapi script', () => {
   it('parses CLI --out / --out= args and defaults to docs/github-pages/openapi.json', () => {

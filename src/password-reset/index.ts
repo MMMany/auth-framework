@@ -43,6 +43,7 @@ export {
 export {
   MongoosePasswordResetTokenStore,
   createMongoosePasswordResetTokenStore,
+  createPasswordResetTokenModel,
   createPasswordResetTokenSchema,
   type MongoosePasswordResetTokenStoreOptions,
   type PasswordResetTokenDoc,

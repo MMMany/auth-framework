@@ -3,24 +3,41 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { loadEnv, type AppEnv } from '../../src/config/env.js';
+import { loadEnv, type AppEnv } from '../../examples/reference-app/src/config/env.js';
+import { createLogger } from '../../examples/reference-app/src/logger/winston-logger.js';
+import { PERMISSION_CATALOG } from '../../examples/reference-app/src/permissions/catalog.js';
+import { appendPermissionSnapshot } from '../../examples/reference-app/src/scripts/permissions-append.js';
+import { initPermissionSnapshot } from '../../examples/reference-app/src/scripts/permissions-init.js';
+import {
+  ErrorCode,
+  RbacEngine,
+  signAccessToken,
+  type JwtConfig,
+  type PermissionItem,
+} from '../../src/core/index.js';
 import {
   createAuthenticateMiddleware,
-  requirePermission,
-} from '../../src/modules/auth/auth.middleware.js';
-import { PERMISSION_CATALOG } from '../../src/modules/permissions/permissions.registry.js';
-import type { PermissionItem } from '../../src/modules/permissions/permission-snapshot.model.js';
-import { RoleModel } from '../../src/modules/roles/role.model.js';
-import { UserModel } from '../../src/modules/users/user.model.js';
-import { appendPermissionSnapshot } from '../../src/scripts/permissions-append.js';
-import { initPermissionSnapshot } from '../../src/scripts/permissions-init.js';
-import { ErrorCode } from '../../src/shared/errors/app-error.js';
-import { createErrorHandler } from '../../src/shared/http/error-handler.js';
-import { requestIdMiddleware } from '../../src/shared/http/request-id.js';
-import { sendSuccess } from '../../src/shared/http/response.js';
-import { createLogger } from '../../src/shared/logger/logger.js';
-import { signAccessToken } from '../../src/shared/security/jwt.js';
+  createErrorHandler,
+  createRequirePermission,
+  getAuthContext,
+  requestIdMiddleware,
+  sendSerializedSuccess,
+} from '../../src/express/index.js';
+import {
+  createMongooseModels,
+  createMongooseRepositories,
+  type DefaultUser,
+} from '../../src/mongoose/index.js';
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from '../setup/mongo-memory.js';
+
+const { RoleModel, UserModel } = createMongooseModels();
+
+function toJwtConfig(env: AppEnv): JwtConfig {
+  return {
+    accessSecret: env.JWT_ACCESS_SECRET,
+    accessExpiresIn: env.JWT_ACCESS_EXPIRES_IN,
+  };
+}
 
 function makeTestEnv(overrides: Record<string, string | undefined> = {}): AppEnv {
   return loadEnv({
@@ -36,40 +53,69 @@ function makeTestEnv(overrides: Record<string, string | undefined> = {}): AppEnv
 
 function createAuthTestApp(env: AppEnv) {
   const logger = createLogger({ nodeEnv: 'test' });
-  const authenticate = createAuthenticateMiddleware(env);
+  const repos = createMongooseRepositories();
+  const rbac = new RbacEngine<DefaultUser>({
+    permissionSnapshots: repos.permissionSnapshots,
+    roles: repos.roles,
+  });
+  const authenticate = createAuthenticateMiddleware<DefaultUser>({
+    jwt: toJwtConfig(env),
+    users: repos.users,
+    rbac,
+  });
   const app = express();
 
   app.use(express.json());
   app.use(requestIdMiddleware);
 
   app.get('/protected/me', authenticate, (req, res) => {
-    sendSuccess(res, {
-      id: req.auth?.id,
-      userId: req.auth?.userId,
-      org: req.auth?.org,
-      partname: req.auth?.partname,
-      roleCodes: req.auth?.roleCodes,
-      permissions: Array.from(req.auth?.permissions ?? []).sort(),
+    const auth = getAuthContext<DefaultUser>(req);
+    sendSerializedSuccess(res, {
+      id: auth?.id,
+      userId: auth?.userId,
+      org: auth?.user.org,
+      partname: auth?.user.partname,
+      roleCodes: auth?.roleCodes,
+      permissions: Array.from(auth?.permissions ?? []).sort(),
     });
   });
 
-  app.get('/protected/users-read', authenticate, requirePermission('users:read'), (_req, res) => {
-    sendSuccess(res, { allowed: true });
-  });
+  app.get(
+    '/protected/users-read',
+    authenticate,
+    createRequirePermission('users:read'),
+    (_req, res) => {
+      sendSerializedSuccess(res, { allowed: true });
+    },
+  );
 
-  app.get('/protected/roles-read', authenticate, requirePermission('roles:read'), (_req, res) => {
-    sendSuccess(res, { allowed: true });
-  });
+  app.get(
+    '/protected/roles-read',
+    authenticate,
+    createRequirePermission('roles:read'),
+    (_req, res) => {
+      sendSerializedSuccess(res, { allowed: true });
+    },
+  );
 
-  app.get('/protected/legacy-perm', authenticate, requirePermission('legacy:perm'), (_req, res) => {
-    sendSuccess(res, { allowed: true });
-  });
+  app.get(
+    '/protected/legacy-perm',
+    authenticate,
+    createRequirePermission('legacy:perm'),
+    (_req, res) => {
+      sendSerializedSuccess(res, { allowed: true });
+    },
+  );
 
-  app.get('/protected/without-auth-middleware', requirePermission('users:read'), (_req, res) => {
-    sendSuccess(res, { allowed: true });
-  });
+  app.get(
+    '/protected/without-auth-middleware',
+    createRequirePermission('users:read'),
+    (_req, res) => {
+      sendSerializedSuccess(res, { allowed: true });
+    },
+  );
 
-  app.use(createErrorHandler(logger, env));
+  app.use(createErrorHandler(logger));
   return app;
 }
 
@@ -119,7 +165,7 @@ describe('authenticate & requirePermission middleware', () => {
     const expiredEnv = makeTestEnv({ JWT_ACCESS_EXPIRES_IN: '-1s' });
     const expiredToken = signAccessToken(
       { sub: new mongoose.Types.ObjectId().toString(), userId: 'jdoe', tv: 0 },
-      expiredEnv,
+      toJwtConfig(expiredEnv),
     );
 
     const expiredRes = await request(app)
@@ -133,7 +179,7 @@ describe('authenticate & requirePermission middleware', () => {
 
     const validToken = signAccessToken(
       { sub: new mongoose.Types.ObjectId().toString(), userId: 'jdoe', tv: 0 },
-      env,
+      toJwtConfig(env),
     );
     const tamperedToken = `${validToken.slice(0, -4)}xxxx`;
 
@@ -210,7 +256,7 @@ describe('authenticate & requirePermission middleware', () => {
 
     const accessToken = signAccessToken(
       { sub: user._id.toString(), userId: user.userId, tv: user.tokenVersion },
-      env,
+      toJwtConfig(env),
     );
 
     const meRes = await request(app)
@@ -272,7 +318,7 @@ describe('authenticate & requirePermission middleware', () => {
 
     const token = signAccessToken(
       { sub: user._id.toString(), userId: user.userId, tv: user.tokenVersion },
-      env,
+      toJwtConfig(env),
     );
 
     // 1. Initially passes requirePermission('roles:read')
@@ -374,7 +420,7 @@ describe('authenticate & requirePermission middleware', () => {
 
     const token = signAccessToken(
       { sub: user._id.toString(), userId: user.userId, tv: user.tokenVersion },
-      env,
+      toJwtConfig(env),
     );
 
     // Under v1 snapshot, both legacy:perm and users:read pass

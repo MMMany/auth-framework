@@ -1,7 +1,7 @@
 import { Writable } from 'node:stream';
 import { describe, it, expect } from 'vitest';
-import { createLogger } from '../../src/shared/logger/logger.js';
-import { redactSensitiveData } from '../../src/shared/logger/redact.js';
+import { createLogger } from '../../examples/reference-app/src/logger/winston-logger.js';
+import { redactSensitiveData } from '../../src/core/index.js';
 
 function createMemoryStream() {
   const chunks: string[] = [];
