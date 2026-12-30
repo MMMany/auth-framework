@@ -1,0 +1,224 @@
+import { AppError, ErrorCode } from '../errors/app-error.js';
+import { noopLogger, type AuthLogger } from '../logger/logger.js';
+import type { PermissionSnapshotRepository } from '../ports/permission-snapshot.repository.js';
+import type {
+  RoleRecord,
+  RoleRepository,
+  UpdateRoleRecordInput,
+} from '../ports/role.repository.js';
+import type { UserRepository } from '../ports/user.repository.js';
+import type { RbacEngine } from '../rbac/rbac.engine.js';
+import type {
+  CreateRoleBody,
+  ListRolesQuery,
+  UpdateRoleBody,
+} from '../schemas/roles.schema.js';
+
+export interface ListRolesResult {
+  items: RoleRecord[];
+  page: number;
+  limit: number;
+  total: number;
+}
+
+export interface SoftDeleteRoleResult {
+  id: string;
+  code: string;
+  deleted: true;
+  deletedAt: Date;
+  deletedBy: string;
+}
+
+export interface RolesServiceDependencies {
+  roles: RoleRepository;
+  users: Pick<UserRepository<any, any, any, any>, 'hasActiveUserWithRole'>;
+  permissionSnapshots: PermissionSnapshotRepository;
+  rbac?: Pick<RbacEngine<any, any>, 'invalidateRoles'>;
+  logger?: AuthLogger;
+}
+
+export class RolesService {
+  private readonly roles: RoleRepository;
+  private readonly users: Pick<UserRepository<any, any, any, any>, 'hasActiveUserWithRole'>;
+  private readonly permissionSnapshots: PermissionSnapshotRepository;
+  private readonly rbac?: Pick<RbacEngine<any, any>, 'invalidateRoles'>;
+  private readonly logger: AuthLogger;
+
+  constructor(deps: RolesServiceDependencies) {
+    this.roles = deps.roles;
+    this.users = deps.users;
+    this.permissionSnapshots = deps.permissionSnapshots;
+    this.rbac = deps.rbac;
+    this.logger = (deps.logger ?? noopLogger).child('roles');
+  }
+
+  private async validateAndDeduplicatePermissionKeys(
+    permissionKeys: readonly string[],
+  ): Promise<string[]> {
+    const uniqueKeys = Array.from(new Set(permissionKeys));
+    const latestSnapshot = await this.permissionSnapshots.findLatest();
+
+    if (!latestSnapshot) {
+      throw new AppError(
+        404,
+        ErrorCode.PERMISSION_SNAPSHOT_NOT_FOUND,
+        'No permission snapshot found in database',
+      );
+    }
+
+    const validKeys = new Set(latestSnapshot.permissions.map((item) => item.key));
+    const invalidKeys = uniqueKeys.filter((key) => !validKeys.has(key));
+
+    if (invalidKeys.length > 0) {
+      throw new AppError(
+        400,
+        ErrorCode.PERMISSION_INVALID_KEYS,
+        'One or more permission keys are not present in the latest permission snapshot',
+        { invalidKeys },
+      );
+    }
+
+    return uniqueKeys;
+  }
+
+  async listRoles(query: ListRolesQuery): Promise<ListRolesResult> {
+    const { items, total } = await this.roles.list({
+      includeDeleted: query.includeDeleted,
+      page: query.page,
+      limit: query.limit,
+    });
+
+    return {
+      items,
+      page: query.page,
+      limit: query.limit,
+      total,
+    };
+  }
+
+  async getRoleById(roleId: string): Promise<RoleRecord> {
+    const role = await this.roles.findById(roleId);
+    if (!role) {
+      throw new AppError(404, ErrorCode.ROLE_NOT_FOUND, 'Role not found');
+    }
+
+    return role;
+  }
+
+  async createRole(input: CreateRoleBody): Promise<RoleRecord> {
+    const deduplicatedKeys = await this.validateAndDeduplicatePermissionKeys(input.permissionKeys);
+
+    const existing = await this.roles.existsByCode(input.code);
+    if (existing) {
+      throw new AppError(409, ErrorCode.CONFLICT, 'Role code already exists', {
+        fields: ['code'],
+      });
+    }
+
+    const created = await this.roles.create({
+      code: input.code,
+      name: input.name,
+      description: input.description,
+      permissionKeys: deduplicatedKeys,
+      isSystem: false,
+    });
+
+    this.logger.info('Admin created role', {
+      roleId: created.id,
+      code: created.code,
+      permissionCount: deduplicatedKeys.length,
+    });
+
+    return created;
+  }
+
+  async updateRole(roleId: string, input: UpdateRoleBody): Promise<RoleRecord> {
+    const existing = await this.roles.findActiveById(roleId);
+    if (!existing) {
+      throw new AppError(404, ErrorCode.ROLE_NOT_FOUND, 'Role not found');
+    }
+
+    const updateFields: UpdateRoleRecordInput = {};
+    if (input.name !== undefined) {
+      updateFields.name = input.name;
+    }
+    if (input.description !== undefined) {
+      updateFields.description = input.description;
+    }
+    if (input.permissionKeys !== undefined) {
+      updateFields.permissionKeys = await this.validateAndDeduplicatePermissionKeys(
+        input.permissionKeys,
+      );
+    }
+
+    const updated = await this.roles.update(roleId, updateFields);
+    if (!updated) {
+      throw new AppError(404, ErrorCode.ROLE_NOT_FOUND, 'Role not found');
+    }
+
+    await this.rbac?.invalidateRoles([roleId]);
+
+    this.logger.info('Admin updated role', {
+      roleId,
+      code: updated.code,
+    });
+
+    return updated;
+  }
+
+  async softDeleteRole(
+    actorId: string,
+    roleId: string,
+    force: boolean,
+  ): Promise<SoftDeleteRoleResult> {
+    const role = await this.roles.findActiveById(roleId);
+    if (!role) {
+      throw new AppError(404, ErrorCode.ROLE_NOT_FOUND, 'Role not found');
+    }
+
+    if (role.isSystem) {
+      throw new AppError(
+        403,
+        ErrorCode.ROLE_SYSTEM_PROTECTED,
+        'System roles cannot be deleted',
+      );
+    }
+
+    if (!force) {
+      const assignedToActiveUser = await this.users.hasActiveUserWithRole(role.id);
+      if (assignedToActiveUser) {
+        throw new AppError(
+          409,
+          ErrorCode.ROLE_IN_USE,
+          'Role is currently assigned to active users. Pass force=true to soft delete anyway.',
+        );
+      }
+    }
+
+    const deletedAt = new Date();
+    const updated = await this.roles.softDelete(role.id, {
+      deletedBy: actorId,
+      deletedAt,
+    });
+    if (!updated) {
+      throw new AppError(404, ErrorCode.ROLE_NOT_FOUND, 'Role not found');
+    }
+
+    await this.rbac?.invalidateRoles([roleId]);
+
+    this.logger.info('Admin soft-deleted role', {
+      actorId,
+      roleId,
+      code: updated.code,
+      force,
+    });
+
+    return {
+      id: updated.id,
+      code: updated.code,
+      deleted: true,
+      deletedAt,
+      deletedBy: actorId,
+    };
+  }
+}
