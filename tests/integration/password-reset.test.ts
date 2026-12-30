@@ -19,11 +19,11 @@ import {
   ConsoleMailProvider,
   HttpMailApiProvider,
   buildDefaultPasswordResetEmail as buildPasswordResetEmail,
-  createPasswordResetTokenModel,
   escapeHtml,
   type MailMessage,
   type MailProvider,
 } from '../../src/password-reset/index.js';
+import { createPasswordResetTokenModel } from '../../src/password-reset/mongoose.js';
 
 const { UserModel } = createMongooseModels();
 const PasswordResetTokenModel = createPasswordResetTokenModel();

@@ -14,9 +14,9 @@ import {
   HttpMailApiProvider,
   PasswordResetService,
   buildDefaultPasswordResetEmail,
-  createMongoosePasswordResetTokenStore,
   createPasswordResetRouter,
 } from '../../src/password-reset/index.js';
+import { createMongoosePasswordResetTokenStore } from '../../src/password-reset/mongoose.js';
 import {
   InMemoryPasswordResetTokenStore,
   InMemoryRefreshTokenStore,

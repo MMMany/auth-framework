@@ -28,10 +28,10 @@ import {
 } from '../../../src/mongoose/index.js';
 import {
   PasswordResetService,
-  createMongoosePasswordResetTokenStore,
   createPasswordResetRouter,
   type MailProvider,
 } from '../../../src/password-reset/index.js';
+import { createMongoosePasswordResetTokenStore } from '../../../src/password-reset/mongoose.js';
 import type { AppEnv } from './config/env.js';
 import { createRequestLoggerMiddleware } from './http/request-logger.js';
 import { createLogger, type AppLogger } from './logger/winston-logger.js';

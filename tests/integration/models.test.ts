@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Types } from 'mongoose';
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from '../setup/mongo-memory.js';
 import { createMongooseModels } from '../../src/mongoose/index.js';
-import { createPasswordResetTokenModel } from '../../src/password-reset/index.js';
+import { createPasswordResetTokenModel } from '../../src/password-reset/mongoose.js';
 
 const { UserModel, PermissionSnapshotModel, RoleModel, RefreshTokenModel } =
   createMongooseModels();

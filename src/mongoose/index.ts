@@ -65,3 +65,11 @@ export {
   createDefaultMongooseUserRepository,
   DefaultMongooseUserRepository,
 } from './user.repository.js';
+export {
+  MongoosePasswordResetTokenStore,
+  createMongoosePasswordResetTokenStore,
+  createPasswordResetTokenModel,
+  createPasswordResetTokenSchema,
+  type MongoosePasswordResetTokenStoreOptions,
+  type PasswordResetTokenDoc,
+} from '../password-reset/mongoose.js';

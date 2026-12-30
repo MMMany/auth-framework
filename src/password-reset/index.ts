@@ -41,15 +41,6 @@ export {
 } from './service.js';
 
 export {
-  MongoosePasswordResetTokenStore,
-  createMongoosePasswordResetTokenStore,
-  createPasswordResetTokenModel,
-  createPasswordResetTokenSchema,
-  type MongoosePasswordResetTokenStoreOptions,
-  type PasswordResetTokenDoc,
-} from './mongoose.js';
-
-export {
   createPasswordResetRouter,
   type PasswordResetRouterDependencies,
   type PasswordResetSuccessSerializer,
