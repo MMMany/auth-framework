@@ -2,8 +2,10 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import prettier, { type Options as PrettierOptions } from "prettier";
 import { ErrorCode } from "../src/core/errors/app-error.js";
 import { DEFAULT_AUTH_PERMISSIONS, DEFAULT_AUTH_ROUTE_PERMISSIONS } from "../src/core/rbac/default-permissions.js";
+import { renderSnippetBlock, VALID_SNIPPET_TABS, type SnippetTab } from "./snippet-transforms.js";
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DOCS_DIR = path.join(ROOT_DIR, "docs");
@@ -189,21 +191,53 @@ const SNIPPET_OPEN_PREFIX = "<!-- snippet:";
 const SNIPPET_OPEN_SUFFIX = "-->";
 const SNIPPET_CLOSE_MARKER = "<!-- /snippet -->";
 
-function parseSnippetOpenMarker(trimmedLine: string): { relPath: string; regionName?: string } | null {
+interface ParsedSnippetMarker {
+    relPath: string;
+    regionName?: string;
+    tabs?: SnippetTab[];
+}
+
+function parseTabsOption(token: string): SnippetTab[] {
+    const rawList = token
+        .slice("tabs=".length)
+        .split(",")
+        .map((part) => part.trim())
+        .filter(Boolean);
+    const tabs: SnippetTab[] = [];
+    for (const entry of rawList) {
+        if (!VALID_SNIPPET_TABS.includes(entry as SnippetTab)) {
+            throw new Error(`Unsupported snippet tab "${entry}". Allowed tabs: ${VALID_SNIPPET_TABS.join(", ")}`);
+        }
+        tabs.push(entry as SnippetTab);
+    }
+    return tabs;
+}
+
+function parseSnippetOpenMarker(trimmedLine: string): ParsedSnippetMarker | null {
     if (!trimmedLine.startsWith(SNIPPET_OPEN_PREFIX) || !trimmedLine.endsWith(SNIPPET_OPEN_SUFFIX)) {
         return null;
     }
-    const spec = trimmedLine.slice(SNIPPET_OPEN_PREFIX.length, -SNIPPET_OPEN_SUFFIX.length).trim();
-    if (spec.length === 0) {
+    const body = trimmedLine.slice(SNIPPET_OPEN_PREFIX.length, -SNIPPET_OPEN_SUFFIX.length).trim();
+    if (body.length === 0) {
         return null;
     }
-    const hashIdx = spec.indexOf("#");
+
+    const [targetSpec, ...optionTokens] = body.split(/\s+/);
+    let tabs: SnippetTab[] | undefined;
+    for (const token of optionTokens) {
+        if (token.startsWith("tabs=")) {
+            tabs = parseTabsOption(token);
+        }
+    }
+
+    const hashIdx = targetSpec.indexOf("#");
     if (hashIdx === -1) {
-        return { relPath: spec };
+        return { relPath: targetSpec, tabs };
     }
     return {
-        relPath: spec.slice(0, hashIdx),
-        regionName: spec.slice(hashIdx + 1) || undefined,
+        relPath: targetSpec.slice(0, hashIdx),
+        regionName: targetSpec.slice(hashIdx + 1) || undefined,
+        tabs,
     };
 }
 
@@ -267,7 +301,10 @@ async function listMarkdownFiles(dir: string): Promise<string[]> {
     return files;
 }
 
-async function rewriteMarkdownSnippets(original: string): Promise<{ updated: string; syncedCount: number }> {
+async function rewriteMarkdownSnippets(
+    original: string,
+    prettierOptions: PrettierOptions,
+): Promise<{ updated: string; syncedCount: number }> {
     const normalized = original.replaceAll("\r\n", "\n");
     const lines = normalized.split("\n");
     const output: string[] = [];
@@ -292,8 +329,16 @@ async function rewriteMarkdownSnippets(original: string): Promise<{ updated: str
         const snippetSource = await readFile(snippetAbsPath, "utf8");
         const extracted = extractRegion(snippetSource, parsed.regionName);
         const lang = getFenceLang(snippetAbsPath);
+        const label = parsed.regionName ? `${parsed.relPath}#${parsed.regionName}` : parsed.relPath;
+        const renderedLines = await renderSnippetBlock({
+            rawCode: extracted,
+            fenceLang: lang,
+            tabs: parsed.tabs,
+            prettierOptions,
+            label,
+        });
 
-        output.push(line, "", `\`\`\`${lang}`, extracted, "```", "", lines[closeIdx]);
+        output.push(line, ...renderedLines, lines[closeIdx]);
         syncedCount += 1;
         i = closeIdx + 1;
     }
@@ -302,6 +347,7 @@ async function rewriteMarkdownSnippets(original: string): Promise<{ updated: str
 }
 
 async function processSnippets(mode: "sync" | "check"): Promise<void> {
+    const prettierOptions = (await prettier.resolveConfig(path.join(ROOT_DIR, "docs/snippets/snippet.ts"))) ?? {};
     const targets = [path.join(DOCS_DIR, "index.md"), ...(await listMarkdownFiles(GUIDE_DIR))].filter((filePath) =>
         existsSync(filePath),
     );
@@ -311,7 +357,7 @@ async function processSnippets(mode: "sync" | "check"): Promise<void> {
 
     for (const mdPath of targets) {
         const original = await readFile(mdPath, "utf8");
-        const { updated, syncedCount } = await rewriteMarkdownSnippets(original);
+        const { updated, syncedCount } = await rewriteMarkdownSnippets(original, prettierOptions);
         if (syncedCount === 0) {
             continue;
         }

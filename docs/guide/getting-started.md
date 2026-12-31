@@ -39,9 +39,11 @@ npm install ./auth-framework-1.0.0.tgz express zod mongoose
 
 아래 예제는 호스트의 독립 `mongoose.Connection`을 주입해 `createAuthKit<DefaultUser, AppPermission>`으로 인증·RBAC 라우터와 도메인 보호 엔드포인트를 조립하는 전체 흐름입니다.
 
-<!-- snippet:docs/snippets/quick-start.ts#quick-start -->
+<!-- snippet:docs/snippets/quick-start.ts#quick-start tabs=ts,esm,cjs -->
 
-```ts
+::: code-group
+
+```ts [TS]
 import cookieParser from "cookie-parser";
 import express, { type Express } from "express";
 import mongoose from "mongoose";
@@ -158,6 +160,178 @@ export async function createHostApp(
     return app;
 }
 ```
+
+```js [JS (ESModule)]
+import cookieParser from "cookie-parser";
+import express from "express";
+import mongoose from "mongoose";
+import { z } from "zod";
+import { createDefaultPasswordSchema, createDefaultUserIdSchema, noopLogger } from "auth-framework/core";
+import {
+    createAuthKit,
+    createErrorHandler,
+    getAuthContext,
+    notFoundHandler,
+    requestIdMiddleware,
+} from "auth-framework/express";
+import { createMongooseRepositories } from "auth-framework/mongoose";
+
+const SignupBodySchema = z.object({
+    userId: createDefaultUserIdSchema(),
+    password: createDefaultPasswordSchema(),
+    org: z.string().trim().min(1).max(100),
+    partname: z.string().trim().min(1).max(100),
+});
+export async function createHostApp(mongoUri, jwtSecret, logger = noopLogger) {
+    const connection = await mongoose.createConnection(mongoUri).asPromise();
+    const repositories = createMongooseRepositories({
+        connection,
+        collectionPrefix: "svc_", // 선택: 컬렉션 네이밍 격리
+    });
+    const authKit = createAuthKit({
+        jwt: {
+            accessSecret: jwtSecret,
+            accessExpiresIn: "15m",
+        },
+        refreshToken: {
+            ttlDays: 14,
+            transport: "cookie",
+            cookie: {
+                name: "auth_rt",
+                path: "/api/v1/auth", // 마운트 경로와 일치하도록 명시
+                secure: true,
+                sameSite: "lax",
+            },
+        },
+        repositories,
+        logger,
+    });
+    const app = express();
+    app.disable("x-powered-by");
+    app.use(requestIdMiddleware);
+    app.use(express.json({ limit: "1mb" }));
+    app.use(cookieParser());
+    // 1) 인증 라우터
+    app.use(
+        "/api/v1/auth",
+        authKit.routers.createAuthRouter({
+            signupBodySchema: SignupBodySchema,
+            extractSignupExtra: (body) => ({ org: body.org, partname: body.partname }),
+        }),
+    );
+    // 2) 사용자 라우터 선택 마운트 (정적 /me 라우트를 파라미터 /:id 보다 먼저 등록)
+    app.use("/api/v1/users", authKit.routers.createUserSelfRouter());
+    app.use("/api/v1/users", authKit.routers.createUserAdminActionsRouter());
+    // 3) 역할 및 단위 권한 스냅샷 라우터
+    app.use("/api/v1/roles", authKit.routers.createRolesRouter());
+    app.use("/api/v1/permissions", authKit.routers.createPermissionsRouter());
+    // 4) 호스트 도메인 API에 타입 안전한 RBAC 미들웨어 적용
+    app.get(
+        "/api/v1/orders",
+        authKit.middleware.authenticate,
+        authKit.middleware.requirePermission("orders:read"),
+        (req, res) => {
+            const auth = getAuthContext(req);
+            res.json({
+                requestedBy: auth?.user.userId,
+                org: auth?.user.org,
+                permissions: auth ? Array.from(auth.permissions) : [],
+            });
+        },
+    );
+    app.use(notFoundHandler);
+    app.use(createErrorHandler(logger));
+    return app;
+}
+```
+
+```js [JS (CommonJS)]
+const cookieParser = require("cookie-parser");
+const express = require("express");
+const mongoose = require("mongoose");
+const { z } = require("zod");
+const { createDefaultPasswordSchema, createDefaultUserIdSchema, noopLogger } = require("auth-framework/core");
+const {
+    createAuthKit,
+    createErrorHandler,
+    getAuthContext,
+    notFoundHandler,
+    requestIdMiddleware,
+} = require("auth-framework/express");
+const { createMongooseRepositories } = require("auth-framework/mongoose");
+
+const SignupBodySchema = z.object({
+    userId: createDefaultUserIdSchema(),
+    password: createDefaultPasswordSchema(),
+    org: z.string().trim().min(1).max(100),
+    partname: z.string().trim().min(1).max(100),
+});
+async function createHostApp(mongoUri, jwtSecret, logger = noopLogger) {
+    const connection = await mongoose.createConnection(mongoUri).asPromise();
+    const repositories = createMongooseRepositories({
+        connection,
+        collectionPrefix: "svc_", // 선택: 컬렉션 네이밍 격리
+    });
+    const authKit = createAuthKit({
+        jwt: {
+            accessSecret: jwtSecret,
+            accessExpiresIn: "15m",
+        },
+        refreshToken: {
+            ttlDays: 14,
+            transport: "cookie",
+            cookie: {
+                name: "auth_rt",
+                path: "/api/v1/auth", // 마운트 경로와 일치하도록 명시
+                secure: true,
+                sameSite: "lax",
+            },
+        },
+        repositories,
+        logger,
+    });
+    const app = express();
+    app.disable("x-powered-by");
+    app.use(requestIdMiddleware);
+    app.use(express.json({ limit: "1mb" }));
+    app.use(cookieParser());
+    // 1) 인증 라우터
+    app.use(
+        "/api/v1/auth",
+        authKit.routers.createAuthRouter({
+            signupBodySchema: SignupBodySchema,
+            extractSignupExtra: (body) => ({ org: body.org, partname: body.partname }),
+        }),
+    );
+    // 2) 사용자 라우터 선택 마운트 (정적 /me 라우트를 파라미터 /:id 보다 먼저 등록)
+    app.use("/api/v1/users", authKit.routers.createUserSelfRouter());
+    app.use("/api/v1/users", authKit.routers.createUserAdminActionsRouter());
+    // 3) 역할 및 단위 권한 스냅샷 라우터
+    app.use("/api/v1/roles", authKit.routers.createRolesRouter());
+    app.use("/api/v1/permissions", authKit.routers.createPermissionsRouter());
+    // 4) 호스트 도메인 API에 타입 안전한 RBAC 미들웨어 적용
+    app.get(
+        "/api/v1/orders",
+        authKit.middleware.authenticate,
+        authKit.middleware.requirePermission("orders:read"),
+        (req, res) => {
+            const auth = getAuthContext(req);
+            res.json({
+                requestedBy: auth?.user.userId,
+                org: auth?.user.org,
+                permissions: auth ? Array.from(auth.permissions) : [],
+            });
+        },
+    );
+    app.use(notFoundHandler);
+    app.use(createErrorHandler(logger));
+    return app;
+}
+
+module.exports = { createHostApp };
+```
+
+:::
 
 <!-- /snippet -->
 

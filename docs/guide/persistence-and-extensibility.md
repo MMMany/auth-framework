@@ -44,9 +44,11 @@ export interface TenantUserCreateExtra {
 - `user.roleIds`가 비어 있는 사용자는 캐시와 DB를 모두 조회하지 않고 즉시 단축 반환합니다.
 - `RolesService.updateRole` / `softDeleteRole`, `cli.initPermissionSnapshot` / `appendPermissionSnapshot` / `seedRoles` 호출 시 `invalidate*` 훅이 자동으로 호출됩니다.
 
-<!-- snippet:docs/snippets/custom-user-and-cache.ts#rbac-cache -->
+<!-- snippet:docs/snippets/custom-user-and-cache.ts#rbac-cache tabs=ts,esm,cjs -->
 
-```ts
+::: code-group
+
+```ts [TS]
 export function createSimpleTtlRbacCache(ttlMs = 30_000): RbacCacheAdapter {
     let cachedSnapshot: { value: PermissionSnapshotRecord | null; expiresAt: number } | undefined;
     const roleCache = new Map<string, { value: RoleRecord[]; expiresAt: number }>();
@@ -82,6 +84,82 @@ export function createSimpleTtlRbacCache(ttlMs = 30_000): RbacCacheAdapter {
     };
 }
 ```
+
+```js [JS (ESModule)]
+export function createSimpleTtlRbacCache(ttlMs = 30_000) {
+    let cachedSnapshot;
+    const roleCache = new Map();
+    return {
+        async getLatestSnapshot() {
+            if (!cachedSnapshot || cachedSnapshot.expiresAt <= Date.now()) {
+                return undefined; // 캐시 미스 -> Repository 조회
+            }
+            return cachedSnapshot.value; // null이면 "스냅샷 없음" 캐시 히트
+        },
+        async setLatestSnapshot(snapshot) {
+            cachedSnapshot = { value: snapshot, expiresAt: Date.now() + ttlMs };
+        },
+        async invalidateLatestSnapshot() {
+            cachedSnapshot = undefined;
+        },
+        async getRolesByIds(ids) {
+            const key = [...ids].sort().join(",");
+            const entry = roleCache.get(key);
+            if (!entry || entry.expiresAt <= Date.now()) {
+                return undefined;
+            }
+            return entry.value;
+        },
+        async setRolesByIds(ids, roles) {
+            const key = [...ids].sort().join(",");
+            roleCache.set(key, { value: [...roles], expiresAt: Date.now() + ttlMs });
+        },
+        async invalidateRoles() {
+            roleCache.clear();
+        },
+    };
+}
+```
+
+```js [JS (CommonJS)]
+function createSimpleTtlRbacCache(ttlMs = 30_000) {
+    let cachedSnapshot;
+    const roleCache = new Map();
+    return {
+        async getLatestSnapshot() {
+            if (!cachedSnapshot || cachedSnapshot.expiresAt <= Date.now()) {
+                return undefined; // 캐시 미스 -> Repository 조회
+            }
+            return cachedSnapshot.value; // null이면 "스냅샷 없음" 캐시 히트
+        },
+        async setLatestSnapshot(snapshot) {
+            cachedSnapshot = { value: snapshot, expiresAt: Date.now() + ttlMs };
+        },
+        async invalidateLatestSnapshot() {
+            cachedSnapshot = undefined;
+        },
+        async getRolesByIds(ids) {
+            const key = [...ids].sort().join(",");
+            const entry = roleCache.get(key);
+            if (!entry || entry.expiresAt <= Date.now()) {
+                return undefined;
+            }
+            return entry.value;
+        },
+        async setRolesByIds(ids, roles) {
+            const key = [...ids].sort().join(",");
+            roleCache.set(key, { value: [...roles], expiresAt: Date.now() + ttlMs });
+        },
+        async invalidateRoles() {
+            roleCache.clear();
+        },
+    };
+}
+
+module.exports = { createSimpleTtlRbacCache };
+```
+
+:::
 
 <!-- /snippet -->
 

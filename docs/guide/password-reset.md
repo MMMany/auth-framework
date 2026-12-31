@@ -7,9 +7,11 @@
 
 ## 조립 및 사내 Mail API 커스터마이징 예제
 
-<!-- snippet:docs/snippets/password-reset.ts#password-reset -->
+<!-- snippet:docs/snippets/password-reset.ts#password-reset tabs=ts,esm,cjs -->
 
-```ts
+::: code-group
+
+```ts [TS]
 import type { Express } from "express";
 import type { Connection } from "mongoose";
 import type { AuthLogger, RefreshTokenStore, UserRepository } from "auth-framework/core";
@@ -83,6 +85,130 @@ export function mountPasswordReset(
     );
 }
 ```
+
+```js [JS (ESModule)]
+import { clearRefreshTokenCookie } from "auth-framework/express";
+import { HttpMailApiProvider, PasswordResetService, createPasswordResetRouter } from "auth-framework/password-reset";
+import { createMongoosePasswordResetTokenStore } from "auth-framework/password-reset/mongoose";
+
+export function mountPasswordReset(app, deps) {
+    const tokenStore = createMongoosePasswordResetTokenStore({
+        connection: deps.connection,
+        collectionName: "svc_password_reset_tokens",
+    });
+    const mailProvider = new HttpMailApiProvider({
+        apiUrl: deps.mailApiUrl,
+        apiKey: deps.mailApiKey,
+        from: "no-reply@company.internal",
+        timeoutMs: 5_000,
+        // 사내 Mail API 규격에 맞게 헤더·바디를 코드 수정 없이 커스터마이징
+        headers: { "X-Api-Key": deps.mailApiKey },
+        buildPayload: (message) => ({
+            sender: "no-reply@company.internal",
+            recipients: [message.to],
+            title: message.subject,
+            content: message.html,
+        }),
+    });
+    const resetService = new PasswordResetService({
+        config: {
+            enabled: true,
+            tokenTtlMinutes: 30,
+            resetUrlBase: "https://portal.company.internal/reset-password",
+            resolveRecipient: (user) => `${user.userId}@company.internal`,
+        },
+        users: deps.users,
+        tokenStore,
+        refreshTokenStore: deps.refreshTokenStore,
+        mailProvider,
+        logger: deps.logger,
+    });
+    app.use(
+        "/api/v1/auth/password-reset",
+        createPasswordResetRouter({
+            service: resetService,
+            onConfirmSuccess: (res) => {
+                clearRefreshTokenCookie(res, {
+                    ttlDays: 14,
+                    transport: "cookie",
+                    cookie: {
+                        name: "auth_rt",
+                        path: "/api/v1/auth",
+                        secure: true,
+                        sameSite: "lax",
+                    },
+                });
+            },
+        }),
+    );
+}
+```
+
+```js [JS (CommonJS)]
+const { clearRefreshTokenCookie } = require("auth-framework/express");
+const {
+    HttpMailApiProvider,
+    PasswordResetService,
+    createPasswordResetRouter,
+} = require("auth-framework/password-reset");
+const { createMongoosePasswordResetTokenStore } = require("auth-framework/password-reset/mongoose");
+
+function mountPasswordReset(app, deps) {
+    const tokenStore = createMongoosePasswordResetTokenStore({
+        connection: deps.connection,
+        collectionName: "svc_password_reset_tokens",
+    });
+    const mailProvider = new HttpMailApiProvider({
+        apiUrl: deps.mailApiUrl,
+        apiKey: deps.mailApiKey,
+        from: "no-reply@company.internal",
+        timeoutMs: 5_000,
+        // 사내 Mail API 규격에 맞게 헤더·바디를 코드 수정 없이 커스터마이징
+        headers: { "X-Api-Key": deps.mailApiKey },
+        buildPayload: (message) => ({
+            sender: "no-reply@company.internal",
+            recipients: [message.to],
+            title: message.subject,
+            content: message.html,
+        }),
+    });
+    const resetService = new PasswordResetService({
+        config: {
+            enabled: true,
+            tokenTtlMinutes: 30,
+            resetUrlBase: "https://portal.company.internal/reset-password",
+            resolveRecipient: (user) => `${user.userId}@company.internal`,
+        },
+        users: deps.users,
+        tokenStore,
+        refreshTokenStore: deps.refreshTokenStore,
+        mailProvider,
+        logger: deps.logger,
+    });
+    app.use(
+        "/api/v1/auth/password-reset",
+        createPasswordResetRouter({
+            service: resetService,
+            onConfirmSuccess: (res) => {
+                clearRefreshTokenCookie(res, {
+                    ttlDays: 14,
+                    transport: "cookie",
+                    cookie: {
+                        name: "auth_rt",
+                        path: "/api/v1/auth",
+                        secure: true,
+                        sameSite: "lax",
+                    },
+                });
+            },
+        }),
+    );
+}
+
+module.exports = { mountPasswordReset };
+```
+
+:::
 
 <!-- /snippet -->
 
