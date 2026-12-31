@@ -2,40 +2,72 @@
 import cookieParser from "cookie-parser";
 import express, { type Express } from "express";
 import mongoose from "mongoose";
-import { z } from "zod";
-import {
-    createDefaultPasswordSchema,
-    createDefaultUserIdSchema,
-    noopLogger,
-    type AuthLogger,
-    type DefaultAuthPermissionKey,
-} from "auth-framework/core";
 import {
     createAuthKit,
     createErrorHandler,
+    createQuickstartAuthKit,
     getAuthContext,
+    noopLogger,
     notFoundHandler,
     requestIdMiddleware,
-} from "auth-framework/express";
-import {
-    createMongooseRepositories,
-    type DefaultUser,
-    type DefaultUserCreateExtra,
-    type DefaultUserListFilter,
-    type DefaultUserUpdateExtra,
-} from "auth-framework/mongoose";
+    type AuthKit,
+    type AuthLogger,
+    type CoreUser,
+    type DefaultAuthPermissionKey,
+} from "auth-framework";
+import { createMongooseErrorMapper, createMongooseRepositories } from "auth-framework/mongoose";
 
 // 호스트 앱이 소유하는 도메인 권한 유니온
 type AppPermission = DefaultAuthPermissionKey | "orders:read" | "orders:write";
 
-const SignupBodySchema = z.object({
-    userId: createDefaultUserIdSchema(),
-    password: createDefaultPasswordSchema(),
-    org: z.string().trim().min(1).max(100),
-    partname: z.string().trim().min(1).max(100),
-});
+// Quickstart와 Production이 동일한 라우터 마운트 함수를 공유
+function attachAuthAndDomainRoutes(app: Express, authKit: AuthKit<CoreUser, AppPermission>): void {
+    // /auth, /users(/me 선행 보장), /roles, /permissions를 단일 마운트로 연결
+    app.use("/api/v1", authKit.createRouter());
 
-export async function createHostApp(
+    // 호스트 도메인 API에 타입 안전한 RBAC 미들웨어 적용
+    app.get(
+        "/api/v1/orders",
+        authKit.middleware.authenticate,
+        authKit.middleware.requirePermission("orders:read"),
+        (req, res) => {
+            const auth = getAuthContext<CoreUser, AppPermission>(req);
+            res.json({
+                requestedBy: auth?.user.userId,
+                permissions: auth ? Array.from(auth.permissions) : [],
+            });
+        },
+    );
+}
+
+// 1단계: DB 없이 즉시 실행하는 프로토타입 (In-memory)
+export async function createPrototypeApp(): Promise<Express> {
+    const authKit = await createQuickstartAuthKit<CoreUser, AppPermission>({
+        policy: { signupPolicy: "AUTO_ACTIVE" },
+        extraPermissions: [
+            {
+                key: "orders:read",
+                resource: "orders",
+                action: "read",
+                category: "orders",
+                description: "주문 목록 및 상세 조회",
+            },
+        ],
+        seedUsers: [{ userId: "admin", password: "ChangeMe1234!", roleCodes: ["SUPER_ADMIN"] }],
+    });
+
+    const app = express();
+    app.disable("x-powered-by");
+    app.use(requestIdMiddleware);
+    app.use(express.json({ limit: "1mb" }));
+    attachAuthAndDomainRoutes(app, authKit);
+    app.use(notFoundHandler);
+    app.use(createErrorHandler());
+    return app;
+}
+
+// 2단계: 라우터 변경 없이 Mongoose 9 프로덕션 저장소로 승격
+export async function createProductionApp(
     mongoUri: string,
     jwtSecret: string,
     logger: AuthLogger = noopLogger,
@@ -46,14 +78,9 @@ export async function createHostApp(
         collectionPrefix: "svc_", // 선택: 컬렉션 네이밍 격리
     });
 
-    const authKit = createAuthKit<
-        DefaultUser,
-        AppPermission,
-        DefaultUserCreateExtra,
-        DefaultUserUpdateExtra,
-        DefaultUserListFilter
-    >({
+    const authKit = createAuthKit<CoreUser, AppPermission>({
         jwt: {
+            algorithm: "HS256",
             accessSecret: jwtSecret,
             accessExpiresIn: "15m",
         },
@@ -76,41 +103,10 @@ export async function createHostApp(
     app.use(requestIdMiddleware);
     app.use(express.json({ limit: "1mb" }));
     app.use(cookieParser());
-
-    // 1) 인증 라우터
-    app.use(
-        "/api/v1/auth",
-        authKit.routers.createAuthRouter({
-            signupBodySchema: SignupBodySchema,
-            extractSignupExtra: (body) => ({ org: body.org, partname: body.partname }),
-        }),
-    );
-
-    // 2) 사용자 라우터 선택 마운트 (정적 /me 라우트를 파라미터 /:id 보다 먼저 등록)
-    app.use("/api/v1/users", authKit.routers.createUserSelfRouter());
-    app.use("/api/v1/users", authKit.routers.createUserAdminActionsRouter());
-
-    // 3) 역할 및 단위 권한 스냅샷 라우터
-    app.use("/api/v1/roles", authKit.routers.createRolesRouter());
-    app.use("/api/v1/permissions", authKit.routers.createPermissionsRouter());
-
-    // 4) 호스트 도메인 API에 타입 안전한 RBAC 미들웨어 적용
-    app.get(
-        "/api/v1/orders",
-        authKit.middleware.authenticate,
-        authKit.middleware.requirePermission("orders:read"),
-        (req, res) => {
-            const auth = getAuthContext<DefaultUser, AppPermission>(req);
-            res.json({
-                requestedBy: auth?.user.userId,
-                org: auth?.user.org,
-                permissions: auth ? Array.from(auth.permissions) : [],
-            });
-        },
-    );
-
+    attachAuthAndDomainRoutes(app, authKit);
     app.use(notFoundHandler);
-    app.use(createErrorHandler(logger));
+    // Mongoose 에러 매퍼를 명시적으로 주입해 Express 코어의 DB 비의존성 유지
+    app.use(createErrorHandler({ logger, errorMappers: [createMongooseErrorMapper()] }));
 
     return app;
 }

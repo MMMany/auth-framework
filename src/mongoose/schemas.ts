@@ -1,6 +1,6 @@
-import { Schema } from "mongoose";
+import { Schema, type SchemaDefinition, type SchemaDefinitionType } from "mongoose";
 import type { PermissionItem } from "../core/ports/permission-snapshot.repository.js";
-import type { DefaultUserDoc, PermissionSnapshotDoc, RefreshTokenDoc, RoleDoc } from "./types.js";
+import type { CoreUserDoc, CoreUserSchemaOptions, PermissionSnapshotDoc, RefreshTokenDoc, RoleDoc } from "./types.js";
 
 export const DEFAULT_COLLECTION_NAMES = {
     users: "users",
@@ -16,12 +16,6 @@ export const DEFAULT_MODEL_NAMES = {
     refreshToken: "RefreshToken",
 } as const;
 
-export interface DefaultUserSchemaOptions {
-    collectionName?: string;
-    userModelName?: string;
-    roleModelName?: string;
-}
-
 export interface RoleSchemaOptions {
     collectionName?: string;
     userModelName?: string;
@@ -31,86 +25,78 @@ export interface CollectionSchemaOptions {
     collectionName?: string;
 }
 
-export function createDefaultUserSchema(options?: DefaultUserSchemaOptions): Schema<DefaultUserDoc> {
+export function createCoreUserSchema<TDoc extends CoreUserDoc = CoreUserDoc>(
+    options?: CoreUserSchemaOptions<TDoc>,
+): Schema<TDoc> {
     const collectionName = options?.collectionName ?? DEFAULT_COLLECTION_NAMES.users;
     const userModelName = options?.userModelName ?? DEFAULT_MODEL_NAMES.user;
     const roleModelName = options?.roleModelName ?? DEFAULT_MODEL_NAMES.role;
 
-    const schema = new Schema<DefaultUserDoc>(
-        {
-            userId: {
-                type: String,
-                required: true,
-                lowercase: true,
-                trim: true,
-                match: /^[a-z0-9._-]{3,64}$/,
-            },
-            org: {
-                type: String,
-                required: true,
-                trim: true,
-                minlength: 1,
-                maxlength: 100,
-            },
-            partname: {
-                type: String,
-                required: true,
-                trim: true,
-                minlength: 1,
-                maxlength: 100,
-            },
-            passwordHash: {
-                type: String,
-                required: true,
-            },
-            status: {
-                type: String,
-                enum: ["PENDING", "ACTIVE", "REJECTED"],
-                default: "PENDING",
-                required: true,
-            },
-            rejectedReason: {
-                type: String,
-                default: null,
-            },
-            approvedBy: {
-                type: Schema.Types.ObjectId,
-                ref: userModelName,
-                default: null,
-            },
-            approvedAt: {
-                type: Date,
-                default: null,
-            },
-            roleIds: {
-                type: [{ type: Schema.Types.ObjectId, ref: roleModelName }],
-                default: [],
-            },
-            tokenVersion: {
-                type: Number,
-                default: 0,
-                required: true,
-            },
-            deletedAt: {
-                type: Date,
-                default: null,
-            },
-            deletedBy: {
-                type: Schema.Types.ObjectId,
-                ref: userModelName,
-                default: null,
-            },
+    const coreDefinition: SchemaDefinition<CoreUserDoc> = {
+        userId: {
+            type: String,
+            required: true,
+            lowercase: true,
+            trim: true,
+            match: /^[a-z0-9._-]{3,64}$/,
         },
-        {
-            collection: collectionName,
-            timestamps: true,
+        passwordHash: {
+            type: String,
+            required: true,
         },
-    );
+        status: {
+            type: String,
+            enum: ["PENDING", "ACTIVE", "REJECTED"],
+            default: "PENDING",
+            required: true,
+        },
+        rejectedReason: {
+            type: String,
+            default: null,
+        },
+        approvedBy: {
+            type: Schema.Types.ObjectId,
+            ref: userModelName,
+            default: null,
+        },
+        approvedAt: {
+            type: Date,
+            default: null,
+        },
+        roleIds: {
+            type: [{ type: Schema.Types.ObjectId, ref: roleModelName }],
+            default: [],
+        },
+        tokenVersion: {
+            type: Number,
+            default: 0,
+            required: true,
+        },
+        deletedAt: {
+            type: Date,
+            default: null,
+        },
+        deletedBy: {
+            type: Schema.Types.ObjectId,
+            ref: userModelName,
+            default: null,
+        },
+    };
+
+    const schema = new Schema<TDoc>(coreDefinition as SchemaDefinition<SchemaDefinitionType<TDoc>, TDoc>, {
+        collection: collectionName,
+        timestamps: true,
+    });
+
+    if (options?.extraFields) {
+        schema.add(options.extraFields as SchemaDefinition<SchemaDefinitionType<TDoc>, TDoc>);
+    }
 
     schema.index({ userId: 1 }, { unique: true });
-    schema.index({ org: 1, partname: 1 });
     schema.index({ status: 1, deletedAt: 1 });
     schema.index({ roleIds: 1, deletedAt: 1 });
+
+    options?.configureSchema?.(schema);
 
     return schema;
 }

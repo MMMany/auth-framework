@@ -18,6 +18,7 @@ import {
     sendSerializedSuccess,
     validateRequest,
 } from "../../src/express/index.js";
+import { createMongooseErrorMapper } from "../../src/mongoose/index.js";
 
 function createMemoryStream() {
     const chunks: string[] = [];
@@ -349,7 +350,7 @@ describe("errorHandler middleware", () => {
         });
 
         app.use(notFoundHandler);
-        app.use(createErrorHandler(logger));
+        app.use(createErrorHandler({ logger, errorMappers: [createMongooseErrorMapper()] }));
         return { app, capture };
     }
 

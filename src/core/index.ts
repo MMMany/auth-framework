@@ -1,5 +1,5 @@
 // Errors
-export { AppError, ErrorCode } from "./errors/app-error.js";
+export { AppError, ErrorCode, type ErrorMapper, type NormalizedErrorResponse } from "./errors/app-error.js";
 
 // Logger & Redaction
 export { noopLogger, type AuthLogger } from "./logger/logger.js";
@@ -7,13 +7,16 @@ export { redactSensitiveData } from "./logger/redact.js";
 
 // Config & Defaults
 export type {
+    AsymmetricJwtConfig,
     AuthPolicyConfig,
     AuthRoutePermissionMap,
+    Hs256JwtConfig,
     JwtConfig,
     RefreshCookieConfig,
     RefreshCookieSameSite,
     RefreshTokenConfig,
     RefreshTokenTransport,
+    SignupPolicy,
     SystemRoleCodesConfig,
 } from "./config/types.js";
 export {
@@ -33,6 +36,31 @@ export {
     type AccessTokenPayload,
     type VerifiedAccessToken,
 } from "./security/jwt.js";
+export {
+    InMemoryLoginAttemptLimiter,
+    createInMemoryLoginAttemptLimiter,
+    type InMemoryLoginAttemptLimiterOptions,
+} from "./security/in-memory-login-attempt-limiter.js";
+
+// Cache & Shared In-Memory Adapters
+export {
+    InMemoryRbacCacheAdapter,
+    createInMemoryRbacCache,
+    type InMemoryRbacCacheOptions,
+} from "./cache/in-memory-rbac-cache.js";
+export {
+    InMemoryPasswordResetTokenStore,
+    InMemoryPermissionSnapshotRepository,
+    InMemoryRefreshTokenStore,
+    InMemoryRoleRepository,
+    InMemoryUserRepository,
+    createInMemoryRepositories,
+    type InMemoryPasswordResetTokenStoreOptions,
+    type InMemoryPermissionSnapshotRepositoryOptions,
+    type InMemoryRepositories,
+    type InMemoryRoleRepositoryOptions,
+    type InMemoryUserRepositoryOptions,
+} from "./memory/index.js";
 
 // Persistence & Cache Ports
 export type {
@@ -63,6 +91,13 @@ export type {
 } from "./ports/permission-snapshot.repository.js";
 export type { CreateRefreshTokenInput, RefreshTokenRecord, RefreshTokenStore } from "./ports/refresh-token.store.js";
 export type { RbacCacheAdapter } from "./ports/rbac-cache.adapter.js";
+export {
+    emitAuditEvent,
+    type AuthAuditEvent,
+    type AuthAuditEventType,
+    type AuthAuditSink,
+} from "./ports/audit.port.js";
+export type { LoginAttemptCheckResult, LoginAttemptLimiter } from "./ports/login-attempt-limiter.port.js";
 
 // RBAC
 export { canonicalizePermissionItems, computePermissionsChecksum } from "./rbac/canonicalize.js";

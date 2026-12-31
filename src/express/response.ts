@@ -1,6 +1,7 @@
 import type { Response } from "express";
 import type { CoreUser } from "../core/ports/user.repository.js";
 import type { PublicCoreUser } from "../core/services/users.service.js";
+import { getRequestId } from "./context.js";
 
 export interface PaginationMeta {
     page: number;
@@ -51,10 +52,17 @@ export function buildPaginationMeta(page: number, limit: number, total: number):
     };
 }
 
+function resolveResponseRequestId(res: Response): string | undefined {
+    if (res.req) {
+        return getRequestId(res.req, res);
+    }
+    return typeof res.locals.requestId === "string" ? res.locals.requestId : undefined;
+}
+
 export const defaultResponseSerializer: ResponseSerializer = {
     sendSuccess<T>(res: Response, data: T, options?: SuccessResponseOptions): void {
         const statusCode = options?.statusCode ?? 200;
-        const requestId = typeof res.locals.requestId === "string" ? res.locals.requestId : undefined;
+        const requestId = resolveResponseRequestId(res);
 
         const resolvedMeta: ResponseMeta = {
             ...(requestId !== undefined ? { requestId } : {}),

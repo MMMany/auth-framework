@@ -347,7 +347,7 @@ describe("testing harness in-memory stores and fixtures", () => {
                 }),
             ).rejects.toMatchObject({
                 statusCode: 409,
-                code: ErrorCode.ROLE_ALREADY_EXISTS,
+                code: ErrorCode.CONFLICT,
             });
 
             const r2 = await roles.create({

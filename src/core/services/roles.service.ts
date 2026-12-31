@@ -1,5 +1,6 @@
 import { AppError, ErrorCode } from "../errors/app-error.js";
 import { noopLogger, type AuthLogger } from "../logger/logger.js";
+import { emitAuditEvent, type AuthAuditSink } from "../ports/audit.port.js";
 import type { PermissionSnapshotRepository } from "../ports/permission-snapshot.repository.js";
 import type { RoleRecord, RoleRepository, UpdateRoleRecordInput } from "../ports/role.repository.js";
 import type { CreateRoleBody, ListRolesQuery, UpdateRoleBody } from "../schemas/roles.schema.js";
@@ -24,6 +25,7 @@ export interface RolesServiceDependencies {
     users: { hasActiveUserWithRole(roleId: string): Promise<boolean> };
     permissionSnapshots: PermissionSnapshotRepository;
     rbac?: { invalidateRoles(ids?: readonly string[]): Promise<void> };
+    onAuditEvent?: AuthAuditSink;
     logger?: AuthLogger;
 }
 
@@ -32,6 +34,7 @@ export class RolesService {
     private readonly users: { hasActiveUserWithRole(roleId: string): Promise<boolean> };
     private readonly permissionSnapshots: PermissionSnapshotRepository;
     private readonly rbac?: { invalidateRoles(ids?: readonly string[]): Promise<void> };
+    private readonly onAuditEvent?: AuthAuditSink;
     private readonly logger: AuthLogger;
 
     constructor(deps: RolesServiceDependencies) {
@@ -39,6 +42,7 @@ export class RolesService {
         this.users = deps.users;
         this.permissionSnapshots = deps.permissionSnapshots;
         this.rbac = deps.rbac;
+        this.onAuditEvent = deps.onAuditEvent;
         this.logger = (deps.logger ?? noopLogger).child("roles");
     }
 
@@ -93,7 +97,7 @@ export class RolesService {
         return role;
     }
 
-    async createRole(input: CreateRoleBody): Promise<RoleRecord> {
+    async createRole(input: CreateRoleBody, actorId?: string): Promise<RoleRecord> {
         const deduplicatedKeys = await this.validateAndDeduplicatePermissionKeys(input.permissionKeys);
 
         const existing = await this.roles.existsByCode(input.code);
@@ -117,10 +121,21 @@ export class RolesService {
             permissionCount: deduplicatedKeys.length,
         });
 
+        await emitAuditEvent(
+            this.onAuditEvent,
+            {
+                type: "role.created",
+                actorId,
+                targetId: created.id,
+                metadata: { code: created.code, permissionCount: deduplicatedKeys.length },
+            },
+            this.logger,
+        );
+
         return created;
     }
 
-    async updateRole(roleId: string, input: UpdateRoleBody): Promise<RoleRecord> {
+    async updateRole(roleId: string, input: UpdateRoleBody, actorId?: string): Promise<RoleRecord> {
         const existing = await this.roles.findActiveById(roleId);
         if (!existing) {
             throw new AppError(404, ErrorCode.ROLE_NOT_FOUND, "Role not found");
@@ -148,6 +163,17 @@ export class RolesService {
             roleId,
             code: updated.code,
         });
+
+        await emitAuditEvent(
+            this.onAuditEvent,
+            {
+                type: "role.updated",
+                actorId,
+                targetId: updated.id,
+                metadata: { code: updated.code },
+            },
+            this.logger,
+        );
 
         return updated;
     }
@@ -190,6 +216,17 @@ export class RolesService {
             code: updated.code,
             force,
         });
+
+        await emitAuditEvent(
+            this.onAuditEvent,
+            {
+                type: "role.soft_deleted",
+                actorId,
+                targetId: updated.id,
+                metadata: { code: updated.code, force },
+            },
+            this.logger,
+        );
 
         return {
             id: updated.id,

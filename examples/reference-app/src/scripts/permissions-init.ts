@@ -4,14 +4,15 @@ import dotenv from "dotenv";
 import mongoose from "mongoose";
 import {
     initPermissionSnapshot as initPermissionSnapshotCli,
+    runAuthCli,
     type InitPermissionSnapshotResult,
 } from "../../../../src/cli/index.js";
 import type { PermissionItem } from "../../../../src/core/index.js";
-import { createMongooseRepositories } from "../../../../src/mongoose/index.js";
 import { connectDatabase, disconnectDatabase } from "../config/database.js";
 import { loadEnv, type AppEnv } from "../config/env.js";
 import { createLogger, type AppLogger } from "../logger/winston-logger.js";
 import { PERMISSION_CATALOG } from "../permissions/catalog.js";
+import { createReferenceRepositories } from "../users/reference-user.js";
 
 export type { InitPermissionSnapshotResult };
 
@@ -19,10 +20,7 @@ export async function initPermissionSnapshot(
     items: readonly PermissionItem[] = PERMISSION_CATALOG,
     note = "Initial permission catalog snapshot",
 ): Promise<InitPermissionSnapshotResult> {
-    const { permissionSnapshots } = createMongooseRepositories({
-        connection: mongoose.connection,
-    });
-
+    const { permissionSnapshots } = createReferenceRepositories(mongoose.connection);
     return initPermissionSnapshotCli({ permissionSnapshots }, items, { note });
 }
 
@@ -54,26 +52,23 @@ async function runCli(): Promise<void> {
             logLevel: env.LOG_LEVEL,
         }).child("script");
 
-        await connectDatabase(env.MONGODB_URI);
-        const result = await initPermissionSnapshot(PERMISSION_CATALOG);
+        const runResult = await runAuthCli({
+            argv: ["permissions:init", ...process.argv.slice(2)],
+            logger,
+            connect: async () => {
+                await connectDatabase(env.MONGODB_URI);
+            },
+            disconnect: disconnectDatabase,
+            createDeps: () => createReferenceRepositories(mongoose.connection),
+            permissions: PERMISSION_CATALOG,
+        });
 
-        if (result.created) {
-            logger.info("Initialized permission snapshot", {
-                version: result.snapshot.version,
-                count: result.snapshot.permissions.length,
-                checksum: result.snapshot.checksum,
-            });
-        } else {
-            logger.info("Permission snapshot already initialized; skipping", {
-                latestVersion: result.snapshot.version,
-                checksum: result.snapshot.checksum,
-            });
+        if (runResult.exitCode !== 0) {
+            process.exitCode = runResult.exitCode;
         }
     } catch (error) {
         logger.error("Failed to initialize permission snapshot", error);
         process.exitCode = 1;
-    } finally {
-        await disconnectDatabase();
     }
 }
 

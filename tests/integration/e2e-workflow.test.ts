@@ -7,8 +7,8 @@ import { appendPermissionSnapshot } from "../../examples/reference-app/src/scrip
 import { initPermissionSnapshot } from "../../examples/reference-app/src/scripts/permissions-init.js";
 import { seedUsers } from "../../examples/reference-app/src/scripts/seed-users.js";
 import { seedInitialRoles } from "../../examples/reference-app/src/scripts/seed-roles.js";
+import { createReferenceRepositories } from "../../examples/reference-app/src/users/reference-user.js";
 import { ErrorCode } from "../../src/core/index.js";
-import { createMongooseRepositories } from "../../src/mongoose/index.js";
 import type { MailMessage, MailProvider } from "../../src/password-reset/index.js";
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from "../setup/mongo-memory.js";
 
@@ -64,7 +64,7 @@ describe("End-to-end Auth & RBAC workflow", () => {
         };
         app = createApp({
             env,
-            refreshTokenStore: createMongooseRepositories().refreshTokenStore,
+            refreshTokenStore: createReferenceRepositories().refreshTokenStore,
             mailProvider,
         });
     });

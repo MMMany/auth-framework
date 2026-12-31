@@ -1,23 +1,33 @@
 // #region password-reset
-import type { Express } from "express";
+import cookieParser from "cookie-parser";
+import express, { type Express } from "express";
 import type { Connection } from "mongoose";
-import type { AuthLogger, RefreshTokenStore, UserRepository } from "auth-framework/core";
-import { clearRefreshTokenCookie } from "auth-framework/express";
-import type { DefaultUser } from "auth-framework/mongoose";
-import { HttpMailApiProvider, PasswordResetService, createPasswordResetRouter } from "auth-framework/password-reset";
+import {
+    createAuthKit,
+    createErrorHandler,
+    notFoundHandler,
+    requestIdMiddleware,
+    type AuthLogger,
+    type CoreUser,
+    type ResponseSerializer,
+} from "auth-framework";
+import { createMongooseErrorMapper, createMongooseRepositories } from "auth-framework/mongoose";
+import { HttpMailApiProvider } from "auth-framework/password-reset";
 import { createMongoosePasswordResetTokenStore } from "auth-framework/password-reset/mongoose";
 
-export function mountPasswordReset(
-    app: Express,
-    deps: {
-        connection: Connection;
-        users: UserRepository<DefaultUser, { org: string; partname: string }>;
-        refreshTokenStore: RefreshTokenStore;
-        mailApiUrl: string;
-        mailApiKey: string;
-        logger: AuthLogger;
-    },
-): void {
+export function createAppWithPasswordReset(deps: {
+    connection: Connection;
+    jwtSecret: string;
+    mailApiUrl: string;
+    mailApiKey: string;
+    serializer?: ResponseSerializer;
+    logger: AuthLogger;
+}): Express {
+    const repositories = createMongooseRepositories({
+        connection: deps.connection,
+        collectionPrefix: "svc_",
+    });
+
     const tokenStore = createMongoosePasswordResetTokenStore({
         connection: deps.connection,
         collectionName: "svc_password_reset_tokens",
@@ -38,37 +48,47 @@ export function mountPasswordReset(
         }),
     });
 
-    const resetService = new PasswordResetService<DefaultUser>({
-        config: {
-            enabled: true,
-            tokenTtlMinutes: 30,
-            resetUrlBase: "https://portal.company.internal/reset-password",
-            resolveRecipient: (user) => `${user.userId}@company.internal`,
+    const authKit = createAuthKit<CoreUser>({
+        jwt: { algorithm: "HS256", accessSecret: deps.jwtSecret, accessExpiresIn: "15m" },
+        refreshToken: {
+            ttlDays: 14,
+            transport: "cookie",
+            cookie: {
+                name: "auth_rt",
+                path: "/api/v1/auth",
+                secure: true,
+                sameSite: "lax",
+            },
         },
-        users: deps.users,
-        tokenStore,
-        refreshTokenStore: deps.refreshTokenStore,
-        mailProvider,
+        repositories,
+        http: {
+            // /auth/password-reset 포함 전체 라우터가 동일한 ResponseSerializer 공유
+            serializer: deps.serializer,
+        },
+        passwordReset: {
+            config: {
+                enabled: true,
+                tokenTtlMinutes: 30,
+                resetUrlBase: "https://portal.company.internal/reset-password",
+                resolveRecipient: (user) => `${user.userId}@company.internal`,
+            },
+            tokenStore,
+            mailProvider,
+        },
         logger: deps.logger,
     });
 
-    app.use(
-        "/api/v1/auth/password-reset",
-        createPasswordResetRouter<DefaultUser>({
-            service: resetService,
-            onConfirmSuccess: (res) => {
-                clearRefreshTokenCookie(res, {
-                    ttlDays: 14,
-                    transport: "cookie",
-                    cookie: {
-                        name: "auth_rt",
-                        path: "/api/v1/auth",
-                        secure: true,
-                        sameSite: "lax",
-                    },
-                });
-            },
-        }),
-    );
+    const app = express();
+    app.disable("x-powered-by");
+    app.use(requestIdMiddleware);
+    app.use(express.json({ limit: "1mb" }));
+    app.use(cookieParser());
+
+    // /api/v1/auth/password-reset/{request,confirm} 자동 마운트 및 confirm 성공 시 리프레시 쿠키 자동 삭제
+    app.use("/api/v1", authKit.createRouter());
+    app.use(notFoundHandler);
+    app.use(createErrorHandler({ logger: deps.logger, errorMappers: [createMongooseErrorMapper()] }));
+
+    return app;
 }
 // #endregion password-reset

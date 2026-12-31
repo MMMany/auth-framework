@@ -6,11 +6,13 @@ import { loadEnv, type AppEnv } from "../../examples/reference-app/src/config/en
 import { PERMISSION_CATALOG } from "../../examples/reference-app/src/permissions/catalog.js";
 import { initPermissionSnapshot } from "../../examples/reference-app/src/scripts/permissions-init.js";
 import { seedInitialRoles } from "../../examples/reference-app/src/scripts/seed-roles.js";
+import { createReferenceRepositories } from "../../examples/reference-app/src/users/reference-user.js";
 import { ErrorCode, hashPassword, signAccessToken, type RefreshTokenStore } from "../../src/core/index.js";
-import { createMongooseModels, createMongooseRepositories } from "../../src/mongoose/index.js";
-
-const { RefreshTokenModel, RoleModel, UserModel } = createMongooseModels();
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from "../setup/mongo-memory.js";
+
+const {
+    models: { RefreshTokenModel, RoleModel, UserModel },
+} = createReferenceRepositories();
 
 function makeTestEnv(overrides: Record<string, string | undefined> = {}): AppEnv {
     return loadEnv({
@@ -84,7 +86,7 @@ describe("Auth endpoints (/api/v1/auth)", () => {
         await initPermissionSnapshot(PERMISSION_CATALOG);
         await seedInitialRoles();
 
-        store = createMongooseRepositories().refreshTokenStore;
+        store = createReferenceRepositories().refreshTokenStore;
         bodyEnv = makeTestEnv({ REFRESH_TOKEN_TRANSPORT: "body" });
         bodyApp = createApp({ env: bodyEnv, refreshTokenStore: store });
     });

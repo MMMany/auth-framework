@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Types } from "mongoose";
-import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from "../setup/mongo-memory.js";
-import { createMongooseModels } from "../../src/mongoose/index.js";
+import { createReferenceRepositories } from "../../examples/reference-app/src/users/reference-user.js";
 import { createPasswordResetTokenModel } from "../../src/password-reset/mongoose.js";
+import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from "../setup/mongo-memory.js";
 
-const { UserModel, PermissionSnapshotModel, RoleModel, RefreshTokenModel } = createMongooseModels();
+const {
+    models: { UserModel, PermissionSnapshotModel, RoleModel, RefreshTokenModel },
+} = createReferenceRepositories();
 const PasswordResetTokenModel = createPasswordResetTokenModel();
 
 describe("Domain models constraints & indexes", () => {

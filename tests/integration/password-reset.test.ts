@@ -9,12 +9,9 @@ import { createMailProvider } from "../../examples/reference-app/src/mail/create
 import { PERMISSION_CATALOG } from "../../examples/reference-app/src/permissions/catalog.js";
 import { initPermissionSnapshot } from "../../examples/reference-app/src/scripts/permissions-init.js";
 import { seedInitialRoles } from "../../examples/reference-app/src/scripts/seed-roles.js";
+import { createReferenceRepositories } from "../../examples/reference-app/src/users/reference-user.js";
 import { AppError, ErrorCode, hashPassword, sha256Hex } from "../../src/core/index.js";
-import {
-    createMongooseModels,
-    createMongooseRepositories,
-    type MongooseRefreshTokenStore,
-} from "../../src/mongoose/index.js";
+import type { MongooseRefreshTokenStore } from "../../src/mongoose/index.js";
 import {
     ConsoleMailProvider,
     HttpMailApiProvider,
@@ -24,10 +21,12 @@ import {
     type MailProvider,
 } from "../../src/password-reset/index.js";
 import { createPasswordResetTokenModel } from "../../src/password-reset/mongoose.js";
-
-const { UserModel } = createMongooseModels();
-const PasswordResetTokenModel = createPasswordResetTokenModel();
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from "../setup/mongo-memory.js";
+
+const {
+    models: { UserModel },
+} = createReferenceRepositories();
+const PasswordResetTokenModel = createPasswordResetTokenModel();
 
 function makeTestEnv(overrides: Record<string, string | undefined> = {}): AppEnv {
     return loadEnv({
@@ -107,7 +106,7 @@ describe("Email password reset & MailProvider abstraction", () => {
         await initPermissionSnapshot(PERMISSION_CATALOG);
         await seedInitialRoles();
 
-        store = createMongooseRepositories().refreshTokenStore;
+        store = createReferenceRepositories().refreshTokenStore;
         sentMessages = [];
         sendSpy = vi.fn(async (message: MailMessage) => {
             sentMessages.push(message);

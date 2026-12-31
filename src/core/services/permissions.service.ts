@@ -4,6 +4,7 @@ import type {
     PermissionSnapshotRecord,
     PermissionSnapshotRepository,
 } from "../ports/permission-snapshot.repository.js";
+import type { RbacEngine } from "../rbac/rbac.engine.js";
 import type { ListPermissionSnapshotsQuery } from "../schemas/permissions.schema.js";
 
 export interface ListPermissionSnapshotsResult {
@@ -15,20 +16,23 @@ export interface ListPermissionSnapshotsResult {
 
 export interface PermissionsServiceDependencies {
     permissionSnapshots: PermissionSnapshotRepository;
+    rbac?: Pick<RbacEngine, "getLatestSnapshot">;
     logger?: AuthLogger;
 }
 
 export class PermissionsService {
     private readonly permissionSnapshots: PermissionSnapshotRepository;
+    private readonly rbac?: Pick<RbacEngine, "getLatestSnapshot">;
     private readonly logger: AuthLogger;
 
     constructor(deps: PermissionsServiceDependencies) {
         this.permissionSnapshots = deps.permissionSnapshots;
+        this.rbac = deps.rbac;
         this.logger = (deps.logger ?? noopLogger).child("permissions");
     }
 
     async getLatestSnapshot(): Promise<PermissionSnapshotRecord> {
-        const snapshot = await this.permissionSnapshots.findLatest();
+        const snapshot = this.rbac ? await this.rbac.getLatestSnapshot() : await this.permissionSnapshots.findLatest();
         if (!snapshot) {
             this.logger.warn("Latest permission snapshot requested but none exists in database");
             throw new AppError(

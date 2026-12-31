@@ -10,6 +10,9 @@ import {
     ErrorCode,
     createAuthKit,
     createErrorHandler,
+    createInMemoryLoginAttemptLimiter,
+    createInMemoryRbacCache,
+    createQuickstartAuthKit,
     getAuthContext,
     getRequestId,
     getValidated,
@@ -18,14 +21,19 @@ import {
     redactSensitiveData,
     requestIdMiddleware,
     requireAuthContext,
+    setRequestId,
     validateRequest,
+    type AuthAuditEvent,
+    type AuthKit,
     type CoreUser,
     type DefaultAuthPermissionKey,
+    type ErrorMapper,
     type PermissionItem,
     type ResponseSerializer,
 } from "../../src/index.js";
 import { BaseListUsersQuerySchema, hashPassword } from "../../src/core/index.js";
-import { createInMemoryRepositories, createTestAccessToken } from "../../src/testing/index.js";
+import { createMongooseErrorMapper } from "../../src/mongoose/error-mapper.js";
+import { MockMailProvider, createInMemoryRepositories, createTestAccessToken } from "../../src/testing/index.js";
 
 interface AppUser extends CoreUser {
     tenantId: string;
@@ -161,7 +169,7 @@ describe("Express 5 adapter & createAuthKit<TUser, TPermission>", () => {
                 users: repos.users,
                 roles: repos.roles,
                 permissionSnapshots: repos.permissionSnapshots,
-                refreshTokens: repos.refreshTokenStore,
+                refreshTokenStore: repos.refreshTokenStore,
             },
         });
 
@@ -821,22 +829,85 @@ describe("Express 5 adapter & createAuthKit<TUser, TPermission>", () => {
         expect(zodRes.status).toBe(400);
         expect(zodRes.body.error.code).toBe(ErrorCode.VALIDATION_ERROR);
 
+        // Default createErrorHandler is DB-agnostic (does not map raw Mongo/Mongoose shapes without an errorMapper)
         const castRes = await request(errApp).get("/err/cast");
-        expect(castRes.status).toBe(400);
-        expect(castRes.body.error).toMatchObject({
+        expect(castRes.status).toBe(500);
+        expect(castRes.body.error.code).toBe(ErrorCode.INTERNAL_SERVER_ERROR);
+
+        const valRes = await request(errApp).get("/err/validation");
+        expect(valRes.status).toBe(500);
+        expect(valRes.body.error.code).toBe(ErrorCode.INTERNAL_SERVER_ERROR);
+
+        const dupRes = await request(errApp).get("/err/dup");
+        expect(dupRes.status).toBe(500);
+        expect(dupRes.body.error.code).toBe(ErrorCode.INTERNAL_SERVER_ERROR);
+
+        // Injecting errorMappers maps DB and domain errors cleanly
+        const mappedErrApp = express();
+        mappedErrApp.use(express.json());
+        mappedErrApp.use(requestIdMiddleware);
+        mappedErrApp.get("/err/cast", () => {
+            const err = Object.assign(new Error("Cast failed"), { name: "CastError", path: "_id" });
+            throw err;
+        });
+        mappedErrApp.get("/err/validation", () => {
+            const err = Object.assign(new Error("Validation failed"), { name: "ValidationError" });
+            throw err;
+        });
+        mappedErrApp.get("/err/dup", () => {
+            const err = Object.assign(new Error("E11000"), {
+                code: 11000,
+                keyPattern: { userId: 1 },
+            });
+            throw err;
+        });
+        mappedErrApp.get("/err/custom", () => {
+            throw Object.assign(new Error("Custom domain conflict"), { customCode: "CUSTOM_409" });
+        });
+        const customMapper: ErrorMapper = (err) => {
+            if (
+                typeof err === "object" &&
+                err !== null &&
+                (err as { customCode?: unknown }).customCode === "CUSTOM_409"
+            ) {
+                return {
+                    statusCode: 409,
+                    code: ErrorCode.CONFLICT,
+                    message: "Mapped by custom error mapper",
+                };
+            }
+            return null;
+        };
+        mappedErrApp.use(
+            createErrorHandler({
+                logger: noopLogger,
+                errorMappers: [createMongooseErrorMapper(), customMapper],
+            }),
+        );
+
+        const mappedCastRes = await request(mappedErrApp).get("/err/cast");
+        expect(mappedCastRes.status).toBe(400);
+        expect(mappedCastRes.body.error).toMatchObject({
             code: ErrorCode.INVALID_ID,
             details: { field: "_id" },
         });
 
-        const valRes = await request(errApp).get("/err/validation");
-        expect(valRes.status).toBe(400);
-        expect(valRes.body.error.code).toBe(ErrorCode.VALIDATION_ERROR);
+        const mappedValRes = await request(mappedErrApp).get("/err/validation");
+        expect(mappedValRes.status).toBe(400);
+        expect(mappedValRes.body.error.code).toBe(ErrorCode.VALIDATION_ERROR);
 
-        const dupRes = await request(errApp).get("/err/dup");
-        expect(dupRes.status).toBe(409);
-        expect(dupRes.body.error).toMatchObject({
+        const mappedDupRes = await request(mappedErrApp).get("/err/dup");
+        expect(mappedDupRes.status).toBe(409);
+        expect(mappedDupRes.body.error).toMatchObject({
             code: ErrorCode.CONFLICT,
             details: { fields: ["userId"] },
+        });
+
+        const mappedCustomRes = await request(mappedErrApp).get("/err/custom");
+        expect(mappedCustomRes.status).toBe(409);
+        expect(mappedCustomRes.body.error).toMatchObject({
+            code: ErrorCode.CONFLICT,
+            message: "Mapped by custom error mapper",
         });
 
         const expRes = await request(errApp).get("/err/jwt-expired");
@@ -931,5 +1002,368 @@ describe("Express 5 adapter & createAuthKit<TUser, TPermission>", () => {
         const inactiveRes = await request(app).get("/permissions").set("Authorization", `Bearer ${memberToken}`);
         expect(inactiveRes.status).toBe(401);
         expect(inactiveRes.body.error.code).toBe(ErrorCode.AUTH_USER_INACTIVE);
+    });
+
+    it("supports 10-line createQuickstartAuthKit + kit.createRouter() without /users/me shadowed by /:id", async () => {
+        const kit = await createQuickstartAuthKit({
+            seedUsers: [
+                {
+                    userId: "admin",
+                    password: "AdminPassword1!",
+                    roleCodes: ["SUPER_ADMIN"],
+                },
+            ],
+            extraPermissions: [
+                {
+                    key: "reports:read",
+                    resource: "reports",
+                    action: "read",
+                    category: "reports",
+                    description: "Read reports",
+                },
+            ],
+        });
+
+        const app = express();
+        app.use(express.json());
+        app.use((req, _res, next) => {
+            setRequestId(req, "weakmap-only-req-id");
+            next();
+        });
+        app.use("/api/v1", kit.createRouter());
+        app.use(notFoundHandler);
+        app.use(createErrorHandler());
+
+        expect(kit.bootstrap.permissionsInit.created).toBe(true);
+        expect(kit.bootstrap.roles.created.map((r) => r.code)).toEqual(["SUPER_ADMIN", "USER"]);
+        expect(kit.bootstrap.users?.created).toHaveLength(1);
+
+        // Default quickstart signupPolicy is APPROVAL_REQUIRED (matches production)
+        const signupRes = await request(app).post("/api/v1/auth/signup").send({
+            userId: "newbie",
+            password: "NewbiePassword1!",
+        });
+        expect(signupRes.status).toBe(201);
+        expect(signupRes.body.data.status).toBe("PENDING");
+        expect(signupRes.body.meta.requestId).toBe("weakmap-only-req-id");
+
+        const pendingLogin = await request(app).post("/api/v1/auth/login").send({
+            userId: "newbie",
+            password: "NewbiePassword1!",
+        });
+        expect(pendingLogin.status).toBe(403);
+        expect(pendingLogin.body.error.code).toBe(ErrorCode.AUTH_ACCOUNT_NOT_ACTIVE);
+
+        // Login as seeded SUPER_ADMIN
+        const loginRes = await request(app).post("/api/v1/auth/login").send({
+            userId: "admin",
+            password: "AdminPassword1!",
+        });
+        expect(loginRes.status).toBe(200);
+        expect(loginRes.body.data.accessToken).toEqual(expect.any(String));
+        expect(loginRes.body.data.refreshToken).toEqual(expect.any(String));
+        const adminToken = loginRes.body.data.accessToken as string;
+
+        // Static /users/me MUST resolve ahead of parameterized /users/:id
+        const meRes = await request(app).get("/api/v1/users/me").set("Authorization", `Bearer ${adminToken}`);
+        expect(meRes.status).toBe(200);
+        expect(meRes.body.data.userId).toBe("admin");
+        expect(meRes.body.data.roles).toContain("SUPER_ADMIN");
+        expect(meRes.body.data.permissions).toContain("reports:read");
+
+        // List users, roles, and permissions via unified router
+        const usersRes = await request(app).get("/api/v1/users").set("Authorization", `Bearer ${adminToken}`);
+        expect(usersRes.status).toBe(200);
+        expect(usersRes.body.data).toHaveLength(2);
+
+        const rolesRes = await request(app).get("/api/v1/roles").set("Authorization", `Bearer ${adminToken}`);
+        expect(rolesRes.status).toBe(200);
+        expect(rolesRes.body.data).toHaveLength(2);
+
+        const permsRes = await request(app).get("/api/v1/permissions").set("Authorization", `Bearer ${adminToken}`);
+        expect(permsRes.status).toBe(200);
+        expect(permsRes.body.data.permissions.map((p: PermissionItem) => p.key)).toContain("reports:read");
+
+        // Static /users/me/password also beats /:id
+        const pwRes = await request(app)
+            .patch("/api/v1/users/me/password")
+            .set("Authorization", `Bearer ${adminToken}`)
+            .send({ currentPassword: "AdminPassword1!", newPassword: "AdminPassword2!" });
+        expect(pwRes.status).toBe(200);
+        expect(pwRes.body.data).toEqual({ passwordChanged: true });
+    });
+
+    it("supports AUTO_ACTIVE signupPolicy in 1 line via createQuickstartAuthKit", async () => {
+        const kit = await createQuickstartAuthKit({
+            policy: { signupPolicy: "AUTO_ACTIVE" },
+        });
+
+        const app = express();
+        app.use(express.json());
+        app.use("/api/v1", kit.createRouter());
+        app.use(createErrorHandler());
+
+        const signupRes = await request(app).post("/api/v1/auth/signup").send({
+            userId: "instant.user",
+            password: "InstantPassword1!",
+        });
+        expect(signupRes.status).toBe(201);
+        expect(signupRes.body.data.status).toBe("ACTIVE");
+
+        const loginRes = await request(app).post("/api/v1/auth/login").send({
+            userId: "instant.user",
+            password: "InstantPassword1!",
+        });
+        expect(loginRes.status).toBe(200);
+        expect(loginRes.body.data.user.roles).toEqual(["USER"]);
+    });
+
+    it("integrates passwordReset inside createAuthKit & kit.createRouter() with automatic refresh cookie clearing", async () => {
+        const { repos } = await seedStandardFixture();
+        const mailProvider = new MockMailProvider();
+        const auditEvents: AuthAuditEvent[] = [];
+
+        const authKit = createAuthKit<AppUser, AppPermission>({
+            jwt: TEST_JWT_CONFIG,
+            refreshToken: {
+                ttlDays: 7,
+                transport: "cookie",
+                cookie: {
+                    name: "rt_cookie",
+                    path: "/api/v1/auth",
+                    secure: false,
+                    sameSite: "lax",
+                },
+            },
+            repositories: {
+                users: repos.users,
+                roles: repos.roles,
+                permissionSnapshots: repos.permissionSnapshots,
+                refreshTokenStore: repos.refreshTokenStore,
+            },
+            onAuditEvent: (event) => {
+                auditEvents.push(event);
+            },
+            passwordReset: {
+                config: {
+                    enabled: true,
+                    tokenTtlMinutes: 30,
+                    resetUrlBase: "https://app.local/reset",
+                    mailFixedDomain: "corp.local",
+                },
+                tokenStore: repos.passwordResetTokenStore,
+                mailProvider,
+            },
+        });
+
+        expect(authKit.services.passwordReset).toBeDefined();
+        expect(authKit.routers.createPasswordResetRouter).toBeDefined();
+
+        const app = express();
+        app.use(express.json());
+        app.use(cookieParser());
+        app.use("/api/v1", authKit.createRouter());
+        app.use(notFoundHandler);
+        app.use(createErrorHandler());
+
+        // Login sets refresh cookie
+        const loginRes = await request(app).post("/api/v1/auth/login").send({
+            userId: "alice",
+            password: "AlicePass123!",
+        });
+        expect(loginRes.status).toBe(200);
+        const rtCookie = extractCookiePair(getSetCookieHeaders(loginRes), "rt_cookie");
+
+        // Request password reset via unified router
+        const reqResetRes = await request(app).post("/api/v1/auth/password-reset/request").send({
+            userId: "alice",
+        });
+        expect(reqResetRes.status).toBe(200);
+        expect(mailProvider.sentMessages).toHaveLength(1);
+
+        const tokenMatch = mailProvider.sentMessages[0].html.match(/[?&]token=([^&"'\s<]+)/);
+        expect(tokenMatch?.[1]).toBeDefined();
+        const resetToken = decodeURIComponent(tokenMatch![1]);
+
+        // Confirm password reset automatically clears refresh cookie without manual onConfirmSuccess
+        const confirmRes = await request(app)
+            .post("/api/v1/auth/password-reset/confirm")
+            .set("Cookie", rtCookie)
+            .send({ token: resetToken, newPassword: "ResetAlicePass9!" });
+        expect(confirmRes.status).toBe(200);
+        expect(confirmRes.body.data).toEqual({ reset: true });
+        const confirmCookies = getSetCookieHeaders(confirmRes);
+        expect(confirmCookies).toHaveLength(1);
+        expect(confirmCookies[0]).toContain("rt_cookie=;");
+        expect(confirmCookies[0]).toContain("Path=/api/v1/auth");
+
+        expect(auditEvents.map((e) => e.type)).toEqual(
+            expect.arrayContaining(["auth.login.succeeded", "password_reset.requested", "password_reset.confirmed"]),
+        );
+
+        // Disabling passwordReset sub-router in createRouter options returns 404
+        const appNoReset = express();
+        appNoReset.use(express.json());
+        appNoReset.use("/api/v1", authKit.createRouter({ passwordReset: false }));
+        appNoReset.use(notFoundHandler);
+        appNoReset.use(createErrorHandler());
+
+        const disabledRouteRes = await request(appNoReset)
+            .post("/api/v1/auth/password-reset/request")
+            .send({ userId: "alice" });
+        expect(disabledRouteRes.status).toBe(404);
+    });
+
+    it("invokes rateLimiters middleware slot before validation/handler and wires loginAttemptLimiter + cache", async () => {
+        const calls: string[] = [];
+        const limiter = createInMemoryLoginAttemptLimiter({ maxAttempts: 2, windowMs: 60_000, lockDurationMs: 60_000 });
+        const cache = createInMemoryRbacCache({ ttlMs: 60_000 });
+
+        const kit = await createQuickstartAuthKit({
+            cache,
+            loginAttemptLimiter: limiter,
+            seedUsers: [{ userId: "alice", password: "AlicePassword1!", roleCodes: ["USER"] }],
+        });
+
+        let blockLogin = false;
+        const app = express();
+        app.use(express.json());
+        app.use(
+            "/api/v1",
+            kit.createRouter({
+                auth: {
+                    rateLimiters: {
+                        signup: (_req, _res, next) => {
+                            calls.push("signup");
+                            next();
+                        },
+                        login: (_req, res, next) => {
+                            calls.push("login");
+                            if (blockLogin) {
+                                res.status(429).json({ success: false, error: { code: "RATE_LIMITED" } });
+                                return;
+                            }
+                            next();
+                        },
+                        refresh: (_req, _res, next) => {
+                            calls.push("refresh");
+                            next();
+                        },
+                    },
+                },
+            }),
+        );
+        app.use(createErrorHandler());
+
+        // Signup limiter called even on invalid body (before validateRequest)
+        const badSignup = await request(app).post("/api/v1/auth/signup").send({});
+        expect(badSignup.status).toBe(400);
+        expect(calls).toContain("signup");
+
+        // Refresh limiter called
+        const badRefresh = await request(app).post("/api/v1/auth/refresh").send({});
+        expect(badRefresh.status).toBe(401);
+        expect(calls).toContain("refresh");
+
+        // Login limiter can short-circuit with 429 before handler
+        blockLogin = true;
+        const throttledLogin = await request(app).post("/api/v1/auth/login").send({
+            userId: "alice",
+            password: "AlicePassword1!",
+        });
+        expect(throttledLogin.status).toBe(429);
+        expect(calls).toContain("login");
+
+        // Allowing login through exercises wired loginAttemptLimiter
+        blockLogin = false;
+        await request(app).post("/api/v1/auth/login").send({ userId: "alice", password: "WrongPassword1!" });
+        await request(app).post("/api/v1/auth/login").send({ userId: "alice", password: "WrongPassword1!" });
+        const lockedRes = await request(app)
+            .post("/api/v1/auth/login")
+            .send({ userId: "alice", password: "AlicePassword1!" });
+        expect(lockedRes.status).toBe(429);
+        expect(lockedRes.body.error.code).toBe(ErrorCode.AUTH_UNAUTHORIZED);
+        expect(lockedRes.body.error.details).toMatchObject({ retryAfterSeconds: expect.any(Number) });
+
+        // PermissionsService reads through wired RbacEngine cache
+        const snapshot = await kit.services.permissions.getLatestSnapshot();
+        expect(snapshot.version).toBe(1);
+    });
+
+    it("proves Progressive Adoption: identical Express app wiring works seamlessly with createQuickstartAuthKit and createAuthKit", async () => {
+        function buildHostApp(kit: AuthKit): express.Express {
+            const app = express();
+            app.use(express.json());
+            app.use(requestIdMiddleware);
+            app.use("/api/v1", kit.createRouter());
+            app.get("/api/v1/whoami", kit.middleware.authenticate, (req, res) => {
+                const ctx = kit.context.requireAuthContext(req);
+                res.status(200).json({ userId: ctx.userId, roles: ctx.roleCodes });
+            });
+            app.use(notFoundHandler);
+            app.use(createErrorHandler());
+            return app;
+        }
+
+        async function verifyCommonFlows(app: express.Express): Promise<void> {
+            const loginRes = await request(app).post("/api/v1/auth/login").send({
+                userId: "admin",
+                password: "AdminPassword1!",
+            });
+            expect(loginRes.status).toBe(200);
+            const token = loginRes.body.data.accessToken as string;
+
+            const meRes = await request(app).get("/api/v1/users/me").set("Authorization", `Bearer ${token}`);
+            expect(meRes.status).toBe(200);
+            expect(meRes.body.data.userId).toBe("admin");
+
+            const whoamiRes = await request(app).get("/api/v1/whoami").set("Authorization", `Bearer ${token}`);
+            expect(whoamiRes.status).toBe(200);
+            expect(whoamiRes.body).toEqual({ userId: "admin", roles: ["SUPER_ADMIN"] });
+
+            const permsRes = await request(app).get("/api/v1/permissions").set("Authorization", `Bearer ${token}`);
+            expect(permsRes.status).toBe(200);
+            expect(permsRes.body.data.version).toBe(1);
+        }
+
+        // Stage 1: Quickstart
+        const quickstartKit = await createQuickstartAuthKit({
+            seedUsers: [{ userId: "admin", password: "AdminPassword1!", roleCodes: ["SUPER_ADMIN"] }],
+        });
+        await verifyCommonFlows(buildHostApp(quickstartKit));
+
+        // Stage 2: Production createAuthKit with explicit repositories/config — zero Express route changes
+        const prodRepos = createInMemoryRepositories();
+        await prodRepos.permissionSnapshots.create({
+            version: 1,
+            permissions: [...DEFAULT_AUTH_PERMISSIONS],
+            checksum: "prod-v1",
+            note: "prod init",
+        });
+        const adminRole = await prodRepos.roles.create({
+            code: "SUPER_ADMIN",
+            name: "Super Administrator",
+            description: "All permissions",
+            permissionKeys: DEFAULT_AUTH_PERMISSIONS.map((p) => p.key),
+            isSystem: true,
+        });
+        await prodRepos.users.create({
+            userId: "admin",
+            passwordHash: await hashPassword("AdminPassword1!"),
+            status: "ACTIVE",
+            roleIds: [adminRole.id],
+        });
+
+        const prodKit = createAuthKit({
+            jwt: TEST_JWT_CONFIG,
+            refreshToken: { ttlDays: 7, transport: "body" },
+            repositories: {
+                users: prodRepos.users,
+                roles: prodRepos.roles,
+                permissionSnapshots: prodRepos.permissionSnapshots,
+                refreshTokenStore: prodRepos.refreshTokenStore,
+            },
+        });
+        await verifyCommonFlows(buildHostApp(prodKit));
     });
 });

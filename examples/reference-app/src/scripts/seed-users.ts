@@ -4,21 +4,28 @@ import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import mongoose from "mongoose";
 import { z } from "zod";
-import { seedUsers as seedUsersCli } from "../../../../src/cli/index.js";
+import {
+    runAuthCli,
+    seedUsers as seedUsersCli,
+    type SeedUserEntry,
+    type SkippedSeedUser,
+} from "../../../../src/cli/index.js";
 import {
     ROLE_CODE_REGEX,
     createDefaultPasswordSchema,
     createDefaultUserIdSchema,
     type UserStatus,
 } from "../../../../src/core/index.js";
-import {
-    createMongooseRepositories,
-    type DefaultUser,
-    type DefaultUserCreateExtra,
-} from "../../../../src/mongoose/index.js";
 import { connectDatabase, disconnectDatabase } from "../config/database.js";
 import { loadEnv, type AppEnv } from "../config/env.js";
 import { createLogger, type AppLogger } from "../logger/winston-logger.js";
+import {
+    createReferenceRepositories,
+    type ReferenceUser,
+    type ReferenceUserCreateExtra,
+} from "../users/reference-user.js";
+
+export type { SkippedSeedUser };
 
 export const SeedUserEntrySchema = z.object({
     userId: createDefaultUserIdSchema(),
@@ -52,12 +59,6 @@ export interface SeedUserSummary {
     partname: string;
     status: UserStatus;
     roleCodes: string[];
-}
-
-export interface SkippedSeedUser {
-    userId: string;
-    reason: "ALREADY_EXISTS" | "SOFT_DELETED";
-    status: UserStatus;
 }
 
 export interface SeedUsersOptions {
@@ -101,6 +102,19 @@ function validateAndNormalizeSeedUsers(rawUsers: unknown): NormalizedSeedUser[] 
     }
 
     return parsed.data;
+}
+
+function toSeedUserEntries(users: readonly NormalizedSeedUser[]): SeedUserEntry<ReferenceUserCreateExtra>[] {
+    return users.map((entry) => ({
+        userId: entry.userId,
+        password: entry.password,
+        roleCodes: entry.roleCodes,
+        status: entry.status,
+        extra: {
+            org: entry.org,
+            partname: entry.partname,
+        },
+    }));
 }
 
 export async function parseSeedUsersFile(filePath: string): Promise<NormalizedSeedUser[]> {
@@ -168,22 +182,11 @@ export async function seedUsers(rawUsers: unknown, options: SeedUsersOptions = {
     const normalizedUsers = validateAndNormalizeSeedUsers(rawUsers);
     const entryByUserId = new Map(normalizedUsers.map((entry) => [entry.userId, entry]));
 
-    const { users, roles } = createMongooseRepositories({
-        connection: mongoose.connection,
-    });
+    const { users, roles } = createReferenceRepositories(mongoose.connection);
 
-    const cliResult = await seedUsersCli<DefaultUser, DefaultUserCreateExtra>(
+    const cliResult = await seedUsersCli<ReferenceUser, ReferenceUserCreateExtra>(
         { users, roles },
-        normalizedUsers.map((entry) => ({
-            userId: entry.userId,
-            password: entry.password,
-            roles: entry.roleCodes,
-            status: entry.status,
-            extra: {
-                org: entry.org,
-                partname: entry.partname,
-            },
-        })),
+        toSeedUserEntries(normalizedUsers),
         { dryRun },
     );
 
@@ -194,25 +197,14 @@ export async function seedUsers(rawUsers: unknown, options: SeedUsersOptions = {
             org: source.org,
             partname: source.partname,
             status: item.status,
-            roleCodes: item.roles,
+            roleCodes: item.roleCodes,
         };
     });
-
-    const skipped: SkippedSeedUser[] = await Promise.all(
-        cliResult.skipped.map(async (item) => {
-            const existing = await users.findByUserId(item.userId);
-            return {
-                userId: item.userId,
-                reason: existing && existing.deletedAt !== null ? "SOFT_DELETED" : "ALREADY_EXISTS",
-                status: existing?.status ?? "ACTIVE",
-            };
-        }),
-    );
 
     return {
         dryRun: cliResult.dryRun,
         created,
-        skipped,
+        skipped: cliResult.skipped,
     };
 }
 
@@ -245,28 +237,28 @@ async function runCli(): Promise<void> {
         }).child("script");
 
         const cliArgs = parseSeedUsersCliArgs(process.argv.slice(2));
-        const parsedUsers = await parseSeedUsersFile(cliArgs.filePath);
+        const cliArgv = ["seed:users", "--file", cliArgs.filePath, ...(cliArgs.dryRun ? ["--dry-run"] : [])];
 
-        await connectDatabase(env.MONGODB_URI);
-
-        const result = await seedUsers(parsedUsers, { dryRun: cliArgs.dryRun });
-        logger.info(
-            result.dryRun ? "Dry-run completed for seed:users (no database writes performed)" : "Completed seed:users",
-            {
-                dryRun: result.dryRun,
-                filePath: path.resolve(cliArgs.filePath),
-                total: parsedUsers.length,
-                createdCount: result.created.length,
-                skippedCount: result.skipped.length,
-                createdUserIds: result.created.map((user) => user.userId),
-                skipped: result.skipped,
+        const runResult = await runAuthCli<ReferenceUser, ReferenceUserCreateExtra>({
+            argv: cliArgv,
+            logger,
+            connect: async () => {
+                await connectDatabase(env.MONGODB_URI);
             },
-        );
+            disconnect: disconnectDatabase,
+            createDeps: () => createReferenceRepositories(mongoose.connection),
+            loadSeedUsers: async (filePath) => {
+                const parsedUsers = await parseSeedUsersFile(filePath ?? cliArgs.filePath);
+                return toSeedUserEntries(parsedUsers);
+            },
+        });
+
+        if (runResult.exitCode !== 0) {
+            process.exitCode = runResult.exitCode;
+        }
     } catch (error) {
         logger.error("Failed to seed users", error);
         process.exitCode = 1;
-    } finally {
-        await disconnectDatabase();
     }
 }
 

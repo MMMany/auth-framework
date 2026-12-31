@@ -4,7 +4,6 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from "../setup/mongo-memory.js";
 import { verifyPassword, type PermissionItem } from "../../src/core/index.js";
-import { createMongooseModels } from "../../src/mongoose/index.js";
 import {
     PERMISSION_CATALOG,
     computePermissionsChecksum,
@@ -18,8 +17,11 @@ import {
     parseSeedUsersFile,
     seedUsers,
 } from "../../examples/reference-app/src/scripts/seed-users.js";
+import { createReferenceRepositories } from "../../examples/reference-app/src/users/reference-user.js";
 
-const { PermissionSnapshotModel, RoleModel, UserModel } = createMongooseModels();
+const {
+    models: { PermissionSnapshotModel, RoleModel, UserModel },
+} = createReferenceRepositories();
 
 const EXPECTED_INITIAL_KEYS = [
     "users:read",
@@ -424,6 +426,9 @@ describe("Permission registry, role presets & operational CLI scripts", () => {
                 dryRun: false,
             });
             expect(() => parseSeedUsersCliArgs([], {})).toThrow(/SEED_USERS_FILE|--file/);
+
+            const exampleSeedUsers = await parseSeedUsersFile("examples/reference-app/seeds/users.example.json");
+            expect(exampleSeedUsers.length).toBeGreaterThanOrEqual(1);
 
             const tempDir = await mkdtemp(path.join(os.tmpdir(), "seed-users-test-"));
             try {

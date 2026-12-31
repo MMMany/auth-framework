@@ -4,44 +4,27 @@ import dotenv from "dotenv";
 import mongoose from "mongoose";
 import {
     appendPermissionSnapshot as appendPermissionSnapshotCli,
+    runAuthCli,
     type AppendPermissionSnapshotResult,
 } from "../../../../src/cli/index.js";
 import type { PermissionItem } from "../../../../src/core/index.js";
-import { createMongooseRepositories } from "../../../../src/mongoose/index.js";
 import { connectDatabase, disconnectDatabase } from "../config/database.js";
 import { loadEnv, type AppEnv } from "../config/env.js";
 import { createLogger, type AppLogger } from "../logger/winston-logger.js";
 import { PERMISSION_CATALOG } from "../permissions/catalog.js";
+import { createReferenceRepositories } from "../users/reference-user.js";
 
 export type { AppendPermissionSnapshotResult };
 
+const DEFAULT_APPEND_NOTE = "Update permission catalog snapshot";
+
 export async function appendPermissionSnapshot(
     items: readonly PermissionItem[] = PERMISSION_CATALOG,
-    note = "Update permission catalog snapshot",
+    note = DEFAULT_APPEND_NOTE,
 ): Promise<AppendPermissionSnapshotResult> {
-    const { permissionSnapshots } = createMongooseRepositories({
-        connection: mongoose.connection,
-    });
-
-    const resolvedNote = note.trim().length > 0 ? note : "Update permission catalog snapshot";
+    const { permissionSnapshots } = createReferenceRepositories(mongoose.connection);
+    const resolvedNote = note.trim().length > 0 ? note : DEFAULT_APPEND_NOTE;
     return appendPermissionSnapshotCli({ permissionSnapshots }, items, { note: resolvedNote });
-}
-
-function parseNoteArg(argv: readonly string[]): string {
-    for (let i = 0; i < argv.length; i += 1) {
-        const arg = argv[i];
-        if (arg === "--note") {
-            const next = argv[i + 1];
-            if (next === undefined || next.startsWith("--")) {
-                throw new Error("Missing value for --note argument");
-            }
-            return next;
-        }
-        if (arg.startsWith("--note=")) {
-            return arg.slice("--note=".length);
-        }
-    }
-    return "";
 }
 
 function resolveFallbackNodeEnv(raw: string | undefined): AppEnv["NODE_ENV"] {
@@ -59,6 +42,13 @@ function isDirectExecution(metaUrl: string): boolean {
     return path.resolve(entry) === path.resolve(fileURLToPath(metaUrl));
 }
 
+function buildAppendArgv(rawArgs: readonly string[]): string[] {
+    const hasNoteFlag = rawArgs.some((arg) => arg === "--note" || arg.startsWith("--note="));
+    return hasNoteFlag
+        ? ["permissions:append", ...rawArgs]
+        : ["permissions:append", "--note", DEFAULT_APPEND_NOTE, ...rawArgs];
+}
+
 async function runCli(): Promise<void> {
     dotenv.config({ quiet: true });
     let logger: AppLogger = createLogger({
@@ -66,34 +56,29 @@ async function runCli(): Promise<void> {
     }).child("script");
 
     try {
-        const note = parseNoteArg(process.argv.slice(2));
         const env = loadEnv();
         logger = createLogger({
             nodeEnv: env.NODE_ENV,
             logLevel: env.LOG_LEVEL,
         }).child("script");
 
-        await connectDatabase(env.MONGODB_URI);
-        const result = await appendPermissionSnapshot(PERMISSION_CATALOG, note);
+        const runResult = await runAuthCli({
+            argv: buildAppendArgv(process.argv.slice(2)),
+            logger,
+            connect: async () => {
+                await connectDatabase(env.MONGODB_URI);
+            },
+            disconnect: disconnectDatabase,
+            createDeps: () => createReferenceRepositories(mongoose.connection),
+            permissions: PERMISSION_CATALOG,
+        });
 
-        if (result.appended) {
-            logger.info("Appended new permission snapshot", {
-                version: result.snapshot.version,
-                count: result.snapshot.permissions.length,
-                checksum: result.snapshot.checksum,
-                note: result.snapshot.note,
-            });
-        } else {
-            logger.info("No permission catalog changes detected; skipping append", {
-                latestVersion: result.snapshot.version,
-                checksum: result.snapshot.checksum,
-            });
+        if (runResult.exitCode !== 0) {
+            process.exitCode = runResult.exitCode;
         }
     } catch (error) {
         logger.error("Failed to append permission snapshot", error);
         process.exitCode = 1;
-    } finally {
-        await disconnectDatabase();
     }
 }
 

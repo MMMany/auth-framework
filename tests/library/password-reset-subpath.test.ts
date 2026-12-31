@@ -6,9 +6,17 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { z } from "zod";
 import { AppError, ErrorCode } from "../../src/core/errors/app-error.js";
 import type { AuthLogger } from "../../src/core/logger/logger.js";
+import type { AuthAuditEvent } from "../../src/core/ports/audit.port.js";
 import type { CoreUser } from "../../src/core/ports/user.repository.js";
 import { sha256Hex } from "../../src/core/security/hash.js";
 import { hashPassword, verifyPassword } from "../../src/core/security/password.js";
+import {
+    createErrorHandler,
+    requestIdMiddleware,
+    setRequestId,
+    type ResponseSerializer,
+} from "../../src/express/index.js";
+import { createMongooseErrorMapper } from "../../src/mongoose/error-mapper.js";
 import {
     ConsoleMailProvider,
     HttpMailApiProvider,
@@ -390,6 +398,61 @@ describe("password-reset subpath", () => {
             expect(email.html).not.toContain("<script>");
             expect(email.html).toContain("20 minutes");
         });
+
+        it("emits best-effort audit events for password_reset.requested and password_reset.confirmed without leaking tokens", async () => {
+            const users = new InMemoryUserRepository();
+            const tokenStore = new InMemoryPasswordResetTokenStore();
+            const refreshTokenStore = new InMemoryRefreshTokenStore();
+            const mailProvider = new MockMailProvider();
+
+            const alice = await users.create({
+                userId: "alice",
+                passwordHash: await hashPassword("OldPass123!"),
+                status: "ACTIVE",
+                roleIds: [],
+            });
+
+            const events: AuthAuditEvent[] = [];
+            const service = new PasswordResetService({
+                config: {
+                    enabled: true,
+                    tokenTtlMinutes: 30,
+                    resetUrlBase: "https://app.local/reset",
+                    mailFixedDomain: "corp.local",
+                },
+                users,
+                tokenStore,
+                refreshTokenStore,
+                mailProvider,
+                onAuditEvent: (event) => {
+                    events.push(event);
+                    throw new Error("audit listener boom");
+                },
+            });
+
+            // Non-existent user does not emit audit event
+            await service.requestReset("missing-user");
+            expect(events).toHaveLength(0);
+
+            // Active user emits password_reset.requested
+            await service.requestReset("alice");
+            expect(events).toHaveLength(1);
+            expect(events[0].type).toBe("password_reset.requested");
+            expect(events[0].targetId).toBe(alice.id);
+            expect(events[0].userId).toBe("alice");
+
+            const rawToken = extractTokenFromHtml(mailProvider.sentMessages[0].html);
+            expect(JSON.stringify(events[0])).not.toContain(rawToken);
+
+            // Confirm emits password_reset.confirmed
+            await service.confirmReset(rawToken, "NewPass456!");
+            expect(events).toHaveLength(2);
+            expect(events[1].type).toBe("password_reset.confirmed");
+            expect(events[1].actorId).toBe(alice.id);
+            expect(events[1].targetId).toBe(alice.id);
+            expect(JSON.stringify(events[1])).not.toContain(rawToken);
+            expect(JSON.stringify(events[1])).not.toContain("NewPass456!");
+        });
     });
 
     describe("Mail Providers", () => {
@@ -590,11 +653,18 @@ describe("password-reset subpath", () => {
             expect(await verifyPassword("UpdatedPass99!", reloaded!.passwordHash)).toBe(true);
         });
 
-        it("supports custom serializeSuccess, custom schemas, and returns 403 when disabled", async () => {
+        it("supports shared ResponseSerializer, WeakMap requestId, rateLimiters, automatic cookie clear, custom schemas, and returns 403 when disabled", async () => {
             const users = new InMemoryUserRepository();
             const tokenStore = new InMemoryPasswordResetTokenStore();
             const refreshTokenStore = new InMemoryRefreshTokenStore();
             const mailProvider = new MockMailProvider();
+
+            const alice = await users.create({
+                userId: "valid-user",
+                passwordHash: await hashPassword("StartPassword1!"),
+                status: "ACTIVE",
+                roleIds: [],
+            });
 
             const disabledService = new PasswordResetService({
                 config: { enabled: false, tokenTtlMinutes: 30, resetUrlBase: "" },
@@ -622,14 +692,18 @@ describe("password-reset subpath", () => {
                 mailProvider,
             });
 
+            const customSerializer: ResponseSerializer = {
+                sendSuccess(res, data, options) {
+                    res.status(options?.statusCode ?? 200).json({ ok: true, payload: data });
+                },
+            };
+
             const customApp = buildApp(
                 createPasswordResetRouter({
                     service: enabledService,
                     userIdSchema: z.string().trim().min(5),
                     passwordSchema: z.string().min(12),
-                    serializeSuccess: (res, data, statusCode = 200) => {
-                        res.status(statusCode).json({ ok: true, payload: data });
-                    },
+                    serializer: customSerializer,
                 }),
             );
 
@@ -640,6 +714,86 @@ describe("password-reset subpath", () => {
             expect(okRes.status).toBe(200);
             expect(okRes.body.ok).toBe(true);
             expect(typeof okRes.body.payload.message).toBe("string");
+
+            // WeakMap-only requestId + rateLimiters + automatic cookie clear via refreshToken
+            const rateCalls: string[] = [];
+            const onConfirmSuccess = vi.fn();
+            const cookieApp = express();
+            cookieApp.use(express.json());
+            cookieApp.use((req, _res, next) => {
+                setRequestId(req, "weakmap-reset-id");
+                next();
+            });
+            cookieApp.use(
+                "/password-reset",
+                createPasswordResetRouter({
+                    service: enabledService,
+                    refreshToken: {
+                        ttlDays: 7,
+                        transport: "cookie",
+                        cookie: {
+                            name: "reset_rt",
+                            path: "/api/auth",
+                            secure: false,
+                            sameSite: "strict",
+                        },
+                    },
+                    onConfirmSuccess,
+                    rateLimiters: {
+                        request: (_req, _res, next) => {
+                            rateCalls.push("request");
+                            next();
+                        },
+                        confirm: (_req, _res, next) => {
+                            rateCalls.push("confirm");
+                            next();
+                        },
+                    },
+                }),
+            );
+            cookieApp.use(createErrorHandler());
+
+            const resetReqRes = await request(cookieApp).post("/password-reset/request").send({ userId: alice.userId });
+            expect(resetReqRes.status).toBe(200);
+            expect(resetReqRes.body.meta.requestId).toBe("weakmap-reset-id");
+
+            const latestMessage = mailProvider.sentMessages[mailProvider.sentMessages.length - 1];
+            const token = extractTokenFromHtml(latestMessage.html);
+
+            const confirmRes = await request(cookieApp)
+                .post("/password-reset/confirm")
+                .send({ token, newPassword: "UpdatedPassword1!" });
+            expect(confirmRes.status).toBe(200);
+            expect(confirmRes.body.meta.requestId).toBe("weakmap-reset-id");
+            expect(rateCalls).toEqual(["request", "confirm"]);
+            expect(onConfirmSuccess).toHaveBeenCalledTimes(1);
+
+            const setCookies = confirmRes.headers["set-cookie"];
+            let cookieList: string[] = [];
+            if (Array.isArray(setCookies)) {
+                cookieList = setCookies;
+            } else if (typeof setCookies === "string") {
+                cookieList = [setCookies];
+            }
+            expect(cookieList).toHaveLength(1);
+            expect(cookieList[0]).toContain("reset_rt=;");
+            expect(cookieList[0]).toContain("Path=/api/auth");
+
+            // Verify requestIdMiddleware & createErrorHandler({ errorMappers: [createMongooseErrorMapper()] })
+            const errApp = express();
+            errApp.use(requestIdMiddleware);
+            errApp.get("/mongo-dup", () => {
+                throw Object.assign(new Error("E11000"), { code: 11000, keyPattern: { tokenHash: 1 } });
+            });
+            errApp.use(createErrorHandler({ errorMappers: [createMongooseErrorMapper()] }));
+
+            const dupRes = await request(errApp).get("/mongo-dup").set("x-request-id", "req-map-1");
+            expect(dupRes.status).toBe(409);
+            expect(dupRes.body.error).toMatchObject({
+                code: ErrorCode.CONFLICT,
+                details: { fields: ["tokenHash"] },
+            });
+            expect(dupRes.body.meta.requestId).toBe("req-map-1");
         });
     });
 

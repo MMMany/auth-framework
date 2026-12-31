@@ -8,6 +8,10 @@ import { createLogger } from "../../examples/reference-app/src/logger/winston-lo
 import { PERMISSION_CATALOG } from "../../examples/reference-app/src/permissions/catalog.js";
 import { appendPermissionSnapshot } from "../../examples/reference-app/src/scripts/permissions-append.js";
 import { initPermissionSnapshot } from "../../examples/reference-app/src/scripts/permissions-init.js";
+import {
+    createReferenceRepositories,
+    type ReferenceUser,
+} from "../../examples/reference-app/src/users/reference-user.js";
 import { ErrorCode, RbacEngine, signAccessToken, type JwtConfig, type PermissionItem } from "../../src/core/index.js";
 import {
     createAuthenticateMiddleware,
@@ -17,10 +21,11 @@ import {
     requestIdMiddleware,
     sendSerializedSuccess,
 } from "../../src/express/index.js";
-import { createMongooseModels, createMongooseRepositories, type DefaultUser } from "../../src/mongoose/index.js";
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from "../setup/mongo-memory.js";
 
-const { RoleModel, UserModel } = createMongooseModels();
+const {
+    models: { RoleModel, UserModel },
+} = createReferenceRepositories();
 
 function toJwtConfig(env: AppEnv): JwtConfig {
     return {
@@ -43,12 +48,12 @@ function makeTestEnv(overrides: Record<string, string | undefined> = {}): AppEnv
 
 function createAuthTestApp(env: AppEnv) {
     const logger = createLogger({ nodeEnv: "test" });
-    const repos = createMongooseRepositories();
-    const rbac = new RbacEngine<DefaultUser>({
+    const repos = createReferenceRepositories();
+    const rbac = new RbacEngine<ReferenceUser>({
         permissionSnapshots: repos.permissionSnapshots,
         roles: repos.roles,
     });
-    const authenticate = createAuthenticateMiddleware<DefaultUser>({
+    const authenticate = createAuthenticateMiddleware<ReferenceUser>({
         jwt: toJwtConfig(env),
         users: repos.users,
         rbac,
@@ -59,7 +64,7 @@ function createAuthTestApp(env: AppEnv) {
     app.use(requestIdMiddleware);
 
     app.get("/protected/me", authenticate, (req, res) => {
-        const auth = getAuthContext<DefaultUser>(req);
+        const auth = getAuthContext<ReferenceUser>(req);
         sendSerializedSuccess(res, {
             id: auth?.id,
             userId: auth?.userId,

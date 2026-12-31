@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { AppError, ErrorCode } from "../core/errors/app-error.js";
 import type {
     CreatePasswordResetTokenInput,
     PasswordResetTokenRecord,
     PasswordResetTokenStore,
-} from "../password-reset/port.js";
+} from "../../password-reset/port.js";
+import { AppError, ErrorCode } from "../errors/app-error.js";
 
 export interface InMemoryPasswordResetTokenStoreOptions {
     idGenerator?: () => string;

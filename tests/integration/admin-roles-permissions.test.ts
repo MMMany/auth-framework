@@ -10,6 +10,7 @@ import { SYSTEM_ROLE_CODES } from "../../examples/reference-app/src/roles/preset
 import { appendPermissionSnapshot } from "../../examples/reference-app/src/scripts/permissions-append.js";
 import { initPermissionSnapshot } from "../../examples/reference-app/src/scripts/permissions-init.js";
 import { seedInitialRoles } from "../../examples/reference-app/src/scripts/seed-roles.js";
+import { createReferenceRepositories } from "../../examples/reference-app/src/users/reference-user.js";
 import {
     AppError,
     DEFAULT_AUTH_ROUTE_PERMISSIONS,
@@ -18,10 +19,11 @@ import {
     hashPassword,
 } from "../../src/core/index.js";
 import { createErrorHandler, createPermissionsRouter, setAuthContext } from "../../src/express/index.js";
-import { createMongooseModels, createMongooseRepositories } from "../../src/mongoose/index.js";
-
-const { PermissionSnapshotModel, RoleModel, UserModel } = createMongooseModels();
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from "../setup/mongo-memory.js";
+
+const {
+    models: { PermissionSnapshotModel, RoleModel, UserModel },
+} = createReferenceRepositories();
 
 function makeTestEnv(overrides: Record<string, string | undefined> = {}): AppEnv {
     return loadEnv({
@@ -95,7 +97,7 @@ describe("Admin roles & permissions endpoints (/api/v1/permissions, /api/v1/role
         env = makeTestEnv();
         app = createApp({
             env,
-            refreshTokenStore: createMongooseRepositories().refreshTokenStore,
+            refreshTokenStore: createReferenceRepositories().refreshTokenStore,
         });
 
         const admin = await createActiveUser({
@@ -157,7 +159,7 @@ describe("Admin roles & permissions endpoints (/api/v1/permissions, /api/v1/role
             await PermissionSnapshotModel.deleteMany({});
 
             const logger = createLogger({ nodeEnv: "test" });
-            const repos = createMongooseRepositories();
+            const repos = createReferenceRepositories();
             const service = new PermissionsService({
                 permissionSnapshots: repos.permissionSnapshots,
                 logger,

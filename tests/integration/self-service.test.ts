@@ -5,11 +5,13 @@ import { loadEnv, type AppEnv } from "../../examples/reference-app/src/config/en
 import { PERMISSION_CATALOG } from "../../examples/reference-app/src/permissions/catalog.js";
 import { initPermissionSnapshot } from "../../examples/reference-app/src/scripts/permissions-init.js";
 import { seedInitialRoles } from "../../examples/reference-app/src/scripts/seed-roles.js";
+import { createReferenceRepositories } from "../../examples/reference-app/src/users/reference-user.js";
 import { ErrorCode, hashPassword } from "../../src/core/index.js";
-import { createMongooseModels, createMongooseRepositories } from "../../src/mongoose/index.js";
-
-const { RoleModel, UserModel } = createMongooseModels();
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from "../setup/mongo-memory.js";
+
+const {
+    models: { RoleModel, UserModel },
+} = createReferenceRepositories();
 
 function makeTestEnv(overrides: Record<string, string | undefined> = {}): AppEnv {
     return loadEnv({
@@ -41,7 +43,7 @@ describe("User self-service endpoints (/api/v1/users/me)", () => {
         env = makeTestEnv();
         app = createApp({
             env,
-            refreshTokenStore: createMongooseRepositories().refreshTokenStore,
+            refreshTokenStore: createReferenceRepositories().refreshTokenStore,
         });
     });
 
@@ -241,7 +243,7 @@ describe("User self-service endpoints (/api/v1/users/me)", () => {
         });
         const cookieApp = createApp({
             env: cookieEnv,
-            refreshTokenStore: createMongooseRepositories().refreshTokenStore,
+            refreshTokenStore: createReferenceRepositories().refreshTokenStore,
         });
 
         const loginRes = await request(cookieApp).post("/api/v1/auth/login").send({

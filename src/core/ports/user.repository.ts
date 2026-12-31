@@ -38,6 +38,11 @@ export interface ApproveUserInput {
     approvedBy: string;
     approvedAt: Date;
     roleIds: string[];
+    /**
+     * Optional optimistic concurrency guard: when provided, the repository should
+     * only apply the approval if the user's current status matches this value.
+     */
+    expectedStatus?: UserStatus;
 }
 
 export interface RejectUserInput {
@@ -73,7 +78,16 @@ export interface UserRepository<
         passwordHash: string,
         options?: UpdatePasswordOptions,
     ): Promise<TUser | null>;
+    /**
+     * Atomically transitions a non-deleted, non-ACTIVE user to ACTIVE.
+     * Must return null if the user does not exist, is soft-deleted, is already ACTIVE,
+     * or does not match `input.expectedStatus` when specified.
+     */
     approve(id: string, input: ApproveUserInput): Promise<TUser | null>;
+    /**
+     * Atomically transitions a non-deleted PENDING user to REJECTED.
+     * Must return null if the user does not exist, is soft-deleted, or is not PENDING.
+     */
     reject(id: string, input: RejectUserInput): Promise<TUser | null>;
     addRoles(id: string, roleIds: readonly string[]): Promise<TUser | null>;
     removeRole(id: string, roleId: string): Promise<TUser | null>;

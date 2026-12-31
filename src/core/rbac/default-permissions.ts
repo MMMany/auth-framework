@@ -23,7 +23,7 @@ export const DEFAULT_AUTH_PERMISSIONS = Object.freeze([
         resource: "users",
         action: "update",
         category: "user-management",
-        description: "사용자 사내 정보(org, partname) 수정",
+        description: "사용자 프로필 정보 수정",
     },
     {
         key: "users:delete",

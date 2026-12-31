@@ -6,24 +6,21 @@ export const ErrorCode = {
     CONFLICT: "CONFLICT",
     INTERNAL_SERVER_ERROR: "INTERNAL_SERVER_ERROR",
     FEATURE_DISABLED: "FEATURE_DISABLED",
+    NOT_IMPLEMENTED: "NOT_IMPLEMENTED",
 
     // Auth & Session
     AUTH_UNAUTHORIZED: "AUTH_UNAUTHORIZED",
     AUTH_INVALID_CREDENTIALS: "AUTH_INVALID_CREDENTIALS",
     AUTH_ACCOUNT_NOT_ACTIVE: "AUTH_ACCOUNT_NOT_ACTIVE",
-    AUTH_ACCOUNT_REJECTED: "AUTH_ACCOUNT_REJECTED",
     AUTH_TOKEN_MISSING: "AUTH_TOKEN_MISSING",
     AUTH_TOKEN_INVALID: "AUTH_TOKEN_INVALID",
     AUTH_TOKEN_EXPIRED: "AUTH_TOKEN_EXPIRED",
     AUTH_TOKEN_REVOKED: "AUTH_TOKEN_REVOKED",
     AUTH_TOKEN_REUSE_DETECTED: "AUTH_TOKEN_REUSE_DETECTED",
-    AUTH_REFRESH_TOKEN_INVALID: "AUTH_REFRESH_TOKEN_INVALID",
-    AUTH_REFRESH_TOKEN_EXPIRED: "AUTH_REFRESH_TOKEN_EXPIRED",
     AUTH_USER_INACTIVE: "AUTH_USER_INACTIVE",
     AUTH_FORBIDDEN: "AUTH_FORBIDDEN",
 
     // Password management & mail
-    PASSWORD_CURRENT_INVALID: "PASSWORD_CURRENT_INVALID",
     PASSWORD_RESET_TOKEN_INVALID: "PASSWORD_RESET_TOKEN_INVALID",
     MAIL_DELIVERY_FAILED: "MAIL_DELIVERY_FAILED",
 
@@ -36,7 +33,6 @@ export const ErrorCode = {
 
     // Roles
     ROLE_NOT_FOUND: "ROLE_NOT_FOUND",
-    ROLE_ALREADY_EXISTS: "ROLE_ALREADY_EXISTS",
     ROLE_SYSTEM_PROTECTED: "ROLE_SYSTEM_PROTECTED",
     ROLE_IN_USE: "ROLE_IN_USE",
 
@@ -46,6 +42,15 @@ export const ErrorCode = {
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
+
+export interface NormalizedErrorResponse {
+    statusCode: number;
+    code: ErrorCode;
+    message: string;
+    details?: unknown;
+}
+
+export type ErrorMapper = (err: unknown) => NormalizedErrorResponse | null;
 
 export class AppError extends Error {
     public readonly statusCode: number;

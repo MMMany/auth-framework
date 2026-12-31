@@ -7,11 +7,13 @@ import { PERMISSION_CATALOG } from "../../examples/reference-app/src/permissions
 import { SYSTEM_ROLE_CODES } from "../../examples/reference-app/src/roles/presets.js";
 import { initPermissionSnapshot } from "../../examples/reference-app/src/scripts/permissions-init.js";
 import { seedInitialRoles } from "../../examples/reference-app/src/scripts/seed-roles.js";
+import { createReferenceRepositories } from "../../examples/reference-app/src/users/reference-user.js";
 import { ErrorCode, hashPassword, type UserStatus } from "../../src/core/index.js";
-import { createMongooseModels, createMongooseRepositories } from "../../src/mongoose/index.js";
-
-const { RoleModel, UserModel } = createMongooseModels();
 import { clearMemoryMongo, startMemoryMongo, stopMemoryMongo } from "../setup/mongo-memory.js";
+
+const {
+    models: { RoleModel, UserModel },
+} = createReferenceRepositories();
 
 function makeTestEnv(overrides: Record<string, string | undefined> = {}): AppEnv {
     return loadEnv({
@@ -89,7 +91,7 @@ describe("Admin user management endpoints (/api/v1/users)", () => {
         env = makeTestEnv();
         app = createApp({
             env,
-            refreshTokenStore: createMongooseRepositories().refreshTokenStore,
+            refreshTokenStore: createReferenceRepositories().refreshTokenStore,
         });
 
         const admin = await createUserRecord({

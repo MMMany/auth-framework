@@ -1,24 +1,14 @@
 import type { ErrorRequestHandler, RequestHandler } from "express";
 import jwt from "jsonwebtoken";
 import { ZodError } from "zod";
-import { AppError, ErrorCode } from "../core/errors/app-error.js";
+import { AppError, ErrorCode, type ErrorMapper, type NormalizedErrorResponse } from "../core/errors/app-error.js";
 import { noopLogger, type AuthLogger } from "../core/logger/logger.js";
 import { getAuthContext, getRequestId } from "./context.js";
 import { formatZodIssues } from "./validate.js";
 
-interface MongoDuplicateKeyErrorLike {
-    code: number;
-    keyPattern?: Record<string, unknown>;
-    keyValue?: Record<string, unknown>;
-}
-
-interface CastErrorLike extends Error {
-    name: "CastError";
-    path?: string;
-}
-
-function isMongoDuplicateKeyError(err: unknown): err is MongoDuplicateKeyErrorLike {
-    return typeof err === "object" && err !== null && "code" in err && (err as { code?: unknown }).code === 11000;
+export interface ErrorHandlerOptions {
+    logger?: AuthLogger;
+    errorMappers?: readonly ErrorMapper[];
 }
 
 function isMalformedJsonError(err: unknown): boolean {
@@ -47,37 +37,9 @@ function isJsonWebTokenError(err: unknown): boolean {
     );
 }
 
-function isCastErrorLike(err: unknown): err is CastErrorLike {
-    return err instanceof Error && err.name === "CastError";
-}
-
-function isValidationErrorLike(err: unknown): boolean {
-    return err instanceof Error && err.name === "ValidationError";
-}
-
 export const notFoundHandler: RequestHandler = (req, _res, next) => {
     next(new AppError(404, ErrorCode.NOT_FOUND, `Route not found: ${req.method} ${req.originalUrl || req.url}`));
 };
-
-interface NormalizedErrorResponse {
-    statusCode: number;
-    code: ErrorCode;
-    message: string;
-    details?: unknown;
-}
-
-function extractDuplicateKeyFields(err: {
-    keyPattern?: Record<string, unknown>;
-    keyValue?: Record<string, unknown>;
-}): string[] {
-    if (err.keyPattern) {
-        return Object.keys(err.keyPattern);
-    }
-    if (err.keyValue) {
-        return Object.keys(err.keyValue);
-    }
-    return [];
-}
 
 function mapKnownHttpOrJwtError(err: unknown): NormalizedErrorResponse | null {
     if (err instanceof AppError) {
@@ -106,30 +68,20 @@ function mapKnownHttpOrJwtError(err: unknown): NormalizedErrorResponse | null {
     return null;
 }
 
-function mapDatabaseLikeError(err: unknown): NormalizedErrorResponse | null {
-    if (isMongoDuplicateKeyError(err)) {
-        const duplicateFields = extractDuplicateKeyFields(err);
-        return {
-            statusCode: 409,
-            code: ErrorCode.CONFLICT,
-            message: "Resource already exists",
-            ...(duplicateFields.length > 0 ? { details: { fields: duplicateFields } } : {}),
-        };
-    }
-    if (isCastErrorLike(err)) {
-        const details = typeof err.path === "string" && err.path.length > 0 ? { field: err.path } : undefined;
-        return { statusCode: 400, code: ErrorCode.INVALID_ID, message: "Invalid identifier format", details };
-    }
-    if (isValidationErrorLike(err)) {
-        return { statusCode: 400, code: ErrorCode.VALIDATION_ERROR, message: "Data validation failed" };
+function mapCustomError(err: unknown, errorMappers: readonly ErrorMapper[]): NormalizedErrorResponse | null {
+    for (const mapper of errorMappers) {
+        const mapped = mapper(err);
+        if (mapped !== null) {
+            return mapped;
+        }
     }
     return null;
 }
 
-function normalizeErrorResponse(err: unknown): NormalizedErrorResponse {
+function normalizeErrorResponse(err: unknown, errorMappers: readonly ErrorMapper[]): NormalizedErrorResponse {
     return (
         mapKnownHttpOrJwtError(err) ??
-        mapDatabaseLikeError(err) ?? {
+        mapCustomError(err, errorMappers) ?? {
             statusCode: 500,
             code: ErrorCode.INTERNAL_SERVER_ERROR,
             message: "Internal server error",
@@ -137,8 +89,27 @@ function normalizeErrorResponse(err: unknown): NormalizedErrorResponse {
     );
 }
 
-export function createErrorHandler(logger?: AuthLogger): ErrorRequestHandler {
-    const errorLogger = (logger ?? noopLogger).child("error");
+function isAuthLogger(value: AuthLogger | ErrorHandlerOptions | undefined): value is AuthLogger {
+    return typeof value === "object" && value !== null && "child" in value && typeof value.child === "function";
+}
+
+function resolveErrorHandlerOptions(options?: AuthLogger | ErrorHandlerOptions): {
+    logger: AuthLogger;
+    errorMappers: readonly ErrorMapper[];
+} {
+    if (isAuthLogger(options)) {
+        return { logger: options, errorMappers: [] };
+    }
+    return {
+        logger: options?.logger ?? noopLogger,
+        errorMappers: options?.errorMappers ?? [],
+    };
+}
+
+export function createErrorHandler(options?: AuthLogger | ErrorHandlerOptions): ErrorRequestHandler {
+    const resolved = resolveErrorHandlerOptions(options);
+    const errorLogger = resolved.logger.child("error");
+    const errorMappers = resolved.errorMappers;
 
     return (err, req, res, next) => {
         if (res.headersSent) {
@@ -146,7 +117,7 @@ export function createErrorHandler(logger?: AuthLogger): ErrorRequestHandler {
             return;
         }
 
-        const { statusCode, code, message, details } = normalizeErrorResponse(err);
+        const { statusCode, code, message, details } = normalizeErrorResponse(err, errorMappers);
 
         const requestId = getRequestId(req, res);
         const auth = getAuthContext(req);

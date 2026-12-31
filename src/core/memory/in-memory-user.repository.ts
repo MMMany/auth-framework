@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AppError, ErrorCode } from "../core/errors/app-error.js";
+import { AppError, ErrorCode } from "../errors/app-error.js";
 import type {
     ApproveUserInput,
     BaseListUsersQuery,
@@ -9,7 +9,7 @@ import type {
     SoftDeleteUserInput,
     UpdatePasswordOptions,
     UserRepository,
-} from "../core/ports/user.repository.js";
+} from "../ports/user.repository.js";
 
 export interface InMemoryUserRepositoryOptions<
     TUser extends CoreUser = CoreUser,
@@ -172,7 +172,10 @@ export class InMemoryUserRepository<
 
     async approve(id: string, input: ApproveUserInput): Promise<TUser | null> {
         const entry = this.byId.get(id);
-        if (!entry || entry.user.deletedAt !== null) {
+        if (!entry || entry.user.deletedAt !== null || entry.user.status === "ACTIVE") {
+            return null;
+        }
+        if (input.expectedStatus !== undefined && entry.user.status !== input.expectedStatus) {
             return null;
         }
 
@@ -187,7 +190,7 @@ export class InMemoryUserRepository<
 
     async reject(id: string, input: RejectUserInput): Promise<TUser | null> {
         const entry = this.byId.get(id);
-        if (!entry || entry.user.deletedAt !== null) {
+        if (!entry || entry.user.deletedAt !== null || entry.user.status !== "PENDING") {
             return null;
         }
 

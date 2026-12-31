@@ -38,6 +38,6 @@ export {
 
 export {
     createPasswordResetRouter,
+    type PasswordResetRateLimiters,
     type PasswordResetRouterDependencies,
-    type PasswordResetSuccessSerializer,
 } from "./express.js";

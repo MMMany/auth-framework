@@ -1,9 +1,5 @@
-import { AppError, ErrorCode } from "../core/errors/app-error.js";
-import type {
-    CreateRefreshTokenInput,
-    RefreshTokenRecord,
-    RefreshTokenStore,
-} from "../core/ports/refresh-token.store.js";
+import { AppError, ErrorCode } from "../errors/app-error.js";
+import type { CreateRefreshTokenInput, RefreshTokenRecord, RefreshTokenStore } from "../ports/refresh-token.store.js";
 
 function cloneRefreshToken(record: RefreshTokenRecord): RefreshTokenRecord {
     return {

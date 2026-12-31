@@ -1,6 +1,6 @@
-import mongoose, { type Model } from "mongoose";
+import mongoose, { type Model, type Schema } from "mongoose";
 import {
-    createDefaultUserSchema,
+    createCoreUserSchema,
     createPermissionSnapshotSchema,
     createRefreshTokenSchema,
     createRoleSchema,
@@ -8,15 +8,59 @@ import {
     DEFAULT_MODEL_NAMES,
 } from "./schemas.js";
 import type {
-    DefaultUserDoc,
-    MongooseAdapterOptions,
+    CoreUserDoc,
+    ExtraUserSchemaDefinition,
     MongooseModels,
+    MongooseModelsOptions,
     PermissionSnapshotDoc,
     RefreshTokenDoc,
     RoleDoc,
 } from "./types.js";
 
-export function createMongooseModels(options?: MongooseAdapterOptions): MongooseModels {
+function mergeExtraFields<TDoc extends CoreUserDoc>(
+    primary?: ExtraUserSchemaDefinition<TDoc>,
+    secondary?: ExtraUserSchemaDefinition<TDoc>,
+): ExtraUserSchemaDefinition<TDoc> | undefined {
+    if (primary && secondary) {
+        return { ...secondary, ...primary } as ExtraUserSchemaDefinition<TDoc>;
+    }
+    return primary ?? secondary;
+}
+
+function resolveUserSchema<TDoc extends CoreUserDoc>(
+    options: MongooseModelsOptions<TDoc> | undefined,
+    collectionName: string,
+    userModelName: string,
+    roleModelName: string,
+): Schema<TDoc> {
+    if (options?.userSchema) {
+        return options.userSchema;
+    }
+
+    const extraFields = mergeExtraFields(options?.userSchemaOptions?.extraFields, options?.userExtension?.extraFields);
+    const schemaOptionConfigure = options?.userSchemaOptions?.configureSchema;
+    const extensionConfigure = options?.userExtension?.configureSchema;
+
+    const configureSchema =
+        schemaOptionConfigure || extensionConfigure
+            ? (schema: Schema<TDoc>) => {
+                  extensionConfigure?.(schema);
+                  schemaOptionConfigure?.(schema);
+              }
+            : undefined;
+
+    return createCoreUserSchema<TDoc>({
+        collectionName,
+        userModelName,
+        roleModelName,
+        ...(extraFields !== undefined ? { extraFields } : {}),
+        ...(configureSchema !== undefined ? { configureSchema } : {}),
+    });
+}
+
+export function createMongooseModels<TDoc extends CoreUserDoc = CoreUserDoc>(
+    options?: MongooseModelsOptions<TDoc>,
+): MongooseModels<TDoc> {
     const connection = options?.connection ?? mongoose.connection;
     const collectionPrefix = options?.collectionPrefix ?? "";
     const modelPrefix = options?.modelPrefix ?? "";
@@ -37,14 +81,10 @@ export function createMongooseModels(options?: MongooseAdapterOptions): Mongoose
         options?.modelNames?.refreshToken ?? `${modelPrefix}${DEFAULT_MODEL_NAMES.refreshToken}`;
 
     const UserModel =
-        (connection.models[userModelName] as Model<DefaultUserDoc> | undefined) ??
-        connection.model<DefaultUserDoc>(
+        (connection.models[userModelName] as Model<TDoc> | undefined) ??
+        connection.model<TDoc>(
             userModelName,
-            createDefaultUserSchema({
-                collectionName: usersCollection,
-                userModelName,
-                roleModelName,
-            }),
+            resolveUserSchema(options, usersCollection, userModelName, roleModelName),
             usersCollection,
         );
 

@@ -1,5 +1,6 @@
 import { AppError, ErrorCode } from "../core/errors/app-error.js";
 import { noopLogger, type AuthLogger } from "../core/logger/logger.js";
+import { emitAuditEvent, type AuthAuditSink } from "../core/ports/audit.port.js";
 import type { RefreshTokenStore } from "../core/ports/refresh-token.store.js";
 import type { CoreUser, UserRepository } from "../core/ports/user.repository.js";
 import { generateRandomToken, sha256Hex } from "../core/security/hash.js";
@@ -31,6 +32,7 @@ export interface PasswordResetServiceDependencies<TUser extends CoreUser = CoreU
     tokenStore: PasswordResetTokenStore;
     refreshTokenStore: RefreshTokenStore;
     mailProvider: MailProvider;
+    onAuditEvent?: AuthAuditSink;
     logger?: AuthLogger;
 }
 
@@ -84,6 +86,7 @@ export class PasswordResetService<TUser extends CoreUser = CoreUser> {
     private readonly tokenStore: PasswordResetTokenStore;
     private readonly refreshTokenStore: RefreshTokenStore;
     private readonly mailProvider: MailProvider;
+    private readonly onAuditEvent?: AuthAuditSink;
     private readonly logger: AuthLogger;
 
     constructor(deps: PasswordResetServiceDependencies<TUser>) {
@@ -94,6 +97,7 @@ export class PasswordResetService<TUser extends CoreUser = CoreUser> {
         this.tokenStore = deps.tokenStore;
         this.refreshTokenStore = deps.refreshTokenStore;
         this.mailProvider = deps.mailProvider;
+        this.onAuditEvent = deps.onAuditEvent;
         this.logger = (deps.logger ?? noopLogger).child("password-reset");
     }
 
@@ -156,6 +160,16 @@ export class PasswordResetService<TUser extends CoreUser = CoreUser> {
             userId: user.userId,
         });
 
+        await emitAuditEvent(
+            this.onAuditEvent,
+            {
+                type: "password_reset.requested",
+                targetId: user.id,
+                userId: user.userId,
+            },
+            this.logger,
+        );
+
         return { message: RESET_REQUEST_GENERIC_MESSAGE };
     }
 
@@ -193,6 +207,17 @@ export class PasswordResetService<TUser extends CoreUser = CoreUser> {
             id: updatedUser.id,
             userId: updatedUser.userId,
         });
+
+        await emitAuditEvent(
+            this.onAuditEvent,
+            {
+                type: "password_reset.confirmed",
+                actorId: updatedUser.id,
+                targetId: updatedUser.id,
+                userId: updatedUser.userId,
+            },
+            this.logger,
+        );
 
         return { reset: true };
     }

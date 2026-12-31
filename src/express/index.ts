@@ -33,7 +33,7 @@ export {
     type ValidationIssueDetail,
     type ValidationSchemas,
 } from "./validate.js";
-export { createErrorHandler, notFoundHandler } from "./error-handler.js";
+export { createErrorHandler, notFoundHandler, type ErrorHandlerOptions } from "./error-handler.js";
 
 // Refresh token cookies
 export {
@@ -53,7 +53,12 @@ export {
 } from "./middleware.js";
 
 // Separated routers
-export { createAuthRouter, type AuthRouterDependencies, type AuthRouterOptions } from "./routes/auth.routes.js";
+export {
+    createAuthRouter,
+    type AuthRateLimiters,
+    type AuthRouterDependencies,
+    type AuthRouterOptions,
+} from "./routes/auth.routes.js";
 export { createUserSelfRouter, type UserSelfRouterDependencies } from "./routes/users-self.routes.js";
 export {
     createUserAdminActionsRouter,
@@ -79,11 +84,20 @@ export {
     type PermissionsRouterDependencies,
 } from "./routes/permissions.routes.js";
 
-// Assembly entrypoint
+// Assembly & Quickstart entrypoints
 export {
     createAuthKit,
     type AuthKit,
     type AuthKitConfig,
     type AuthKitHttpConfig,
+    type AuthKitPasswordResetConfig,
+    type AuthKitPasswordResetRouterOptions,
     type AuthKitRepositories,
+    type AuthKitRouterOptions,
 } from "./auth-kit.js";
+export {
+    createQuickstartAuthKit,
+    type QuickstartAuthKit,
+    type QuickstartAuthKitOptions,
+    type QuickstartPasswordResetConfig,
+} from "./quickstart.js";

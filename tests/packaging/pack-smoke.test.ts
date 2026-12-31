@@ -206,7 +206,7 @@ describe("Dual ESM/CJS packaging & npm pack .tgz smoke tests", () => {
         }
     });
 
-    it("imports all 8 subpaths and executes an in-memory auth + RBAC flow in a real Node ESM process", () => {
+    it("imports all 8 subpaths and executes Dev Kit flows in a real Node ESM process", () => {
         const esmScript = `
       import assert from 'node:assert/strict';
       import * as rootPkg from 'auth-framework';
@@ -218,11 +218,44 @@ describe("Dual ESM/CJS packaging & npm pack .tgz smoke tests", () => {
       import * as cliPkg from 'auth-framework/cli';
       import * as testingPkg from 'auth-framework/testing';
 
+      // Verify new Dev Kit exports across all 8 subpaths
       assert.equal(typeof rootPkg.createAuthKit, 'function');
+      assert.equal(typeof rootPkg.createQuickstartAuthKit, 'function');
+      assert.equal(typeof rootPkg.createInMemoryRbacCache, 'function');
+      assert.equal(typeof rootPkg.createInMemoryLoginAttemptLimiter, 'function');
+      assert.equal(typeof rootPkg.createInMemoryRepositories, 'function');
+      assert.equal(typeof rootPkg.emitAuditEvent, 'function');
+      assert.equal(rootPkg.ErrorCode.NOT_IMPLEMENTED, 'NOT_IMPLEMENTED');
+
       assert.equal(typeof corePkg.RbacEngine, 'function');
+      assert.equal(typeof corePkg.createInMemoryRbacCache, 'function');
+      assert.equal(typeof corePkg.createInMemoryLoginAttemptLimiter, 'function');
+      assert.equal(corePkg.ErrorCode.NOT_IMPLEMENTED, 'NOT_IMPLEMENTED');
+      for (const removedCode of [
+        'AUTH_ACCOUNT_REJECTED',
+        'AUTH_REFRESH_TOKEN_INVALID',
+        'AUTH_REFRESH_TOKEN_EXPIRED',
+        'PASSWORD_CURRENT_INVALID',
+        'ROLE_ALREADY_EXISTS',
+      ]) {
+        assert.equal(removedCode in corePkg.ErrorCode, false, 'Removed ErrorCode leaked: ' + removedCode);
+      }
+
       assert.equal(typeof mongoosePkg.createMongooseRepositories, 'function');
+      assert.equal(typeof mongoosePkg.createCoreUserSchema, 'function');
+      assert.equal(typeof mongoosePkg.createMongooseUserRepository, 'function');
+      assert.equal(typeof mongoosePkg.createMongooseErrorMapper, 'function');
       assert.equal(typeof mongoosePkg.createMongoosePasswordResetTokenStore, 'function');
+      for (const removedSymbol of [
+        'createDefaultUserSchema',
+        'DefaultMongooseUserRepository',
+        'createDefaultMongooseUserRepository',
+      ]) {
+        assert.equal(removedSymbol in mongoosePkg, false, 'Removed mongoose export leaked: ' + removedSymbol);
+      }
+
       assert.equal(typeof expressPkg.createAuthKit, 'function');
+      assert.equal(typeof expressPkg.createQuickstartAuthKit, 'function');
       assert.equal(typeof expressPkg.createErrorHandler, 'function');
       assert.equal(typeof resetPkg.PasswordResetService, 'function');
       assert.equal(typeof resetPkg.createPasswordResetRouter, 'function');
@@ -231,62 +264,70 @@ describe("Dual ESM/CJS packaging & npm pack .tgz smoke tests", () => {
       assert.equal(typeof resetMongoosePkg.createPasswordResetTokenModel, 'function');
       assert.equal(typeof cliPkg.initPermissionSnapshot, 'function');
       assert.equal(typeof cliPkg.seedRoles, 'function');
+      assert.equal(typeof cliPkg.seedUsers, 'function');
+      assert.equal(typeof cliPkg.bootstrapAuth, 'function');
+      assert.equal(typeof cliPkg.runAuthCli, 'function');
       assert.equal(typeof testingPkg.InMemoryUserRepository, 'function');
       assert.equal(typeof testingPkg.createInMemoryRepositories, 'function');
 
-      const repos = testingPkg.createInMemoryRepositories();
-      await cliPkg.initPermissionSnapshot(
-        { permissionSnapshots: repos.permissionSnapshots },
-        corePkg.DEFAULT_AUTH_PERMISSIONS,
-      );
-      await cliPkg.seedRoles(
-        { roles: repos.roles, permissionSnapshots: repos.permissionSnapshots },
-        [
-          {
-            code: 'USER',
-            name: 'User',
-            description: 'Default standard user',
-            permissionKeys: ['users:read'],
-            isSystem: true,
-          },
-        ],
-      );
+      // Verify createMongooseErrorMapper maps Mongo duplicate-key error cleanly
+      const mongoMapper = mongoosePkg.createMongooseErrorMapper();
+      const mappedConflict = mongoMapper({ code: 11000, keyPattern: { userId: 1 } });
+      assert.equal(mappedConflict?.statusCode, 409);
+      assert.equal(mappedConflict?.code, corePkg.ErrorCode.CONFLICT);
 
-      const authKit = rootPkg.createAuthKit({
-        jwt: { accessSecret: 's'.repeat(32), accessExpiresIn: '15m' },
-        refreshToken: { ttlDays: 7, transport: 'body' },
-        repositories: repos,
+      // Verify createQuickstartAuthKit + unified createRouter() + ops adapters
+      const auditEvents = [];
+      const quickstart = await rootPkg.createQuickstartAuthKit({
+        policy: { signupPolicy: 'AUTO_ACTIVE' },
+        cache: rootPkg.createInMemoryRbacCache({ ttlMs: 30_000 }),
+        loginAttemptLimiter: rootPkg.createInMemoryLoginAttemptLimiter({ maxAttempts: 5 }),
+        onAuditEvent: (event) => { auditEvents.push(event.type); },
+        seedUsers: [{ userId: 'esm.admin', password: 'Password1!', roleCodes: ['SUPER_ADMIN'] }],
       });
+      assert.equal(typeof quickstart.createRouter, 'function');
+      assert.ok(quickstart.createRouter());
 
-      const signup = await authKit.services.auth.signup({
-        userId: 'esm.tester',
-        password: 'Password1!',
-      });
-      const user = await repos.users.findById(signup.id);
-      assert.ok(user);
-      const role = await repos.roles.findActiveByCode('USER');
-      assert.ok(role);
-      const approved = await repos.users.approve(user.id, {
-        approvedBy: 'system',
-        approvedAt: new Date(),
-        roleIds: [role.id],
-      });
-      assert.ok(approved);
-
-      const login = await authKit.services.auth.login(
-        { userId: 'esm.tester', password: 'Password1!' },
+      const login = await quickstart.services.auth.login(
+        { userId: 'esm.admin', password: 'Password1!' },
         { ip: '127.0.0.1', userAgent: 'esm-smoke' },
       );
       assert.equal(typeof login.accessToken, 'string');
       assert.equal(typeof login.refreshToken, 'string');
+      assert.ok(auditEvents.includes('auth.login.succeeded'));
 
-      const rbac = new corePkg.RbacEngine({
-        roles: repos.roles,
-        permissionSnapshots: repos.permissionSnapshots,
+      // Verify runAuthCli bootstrap execution
+      const cliRepos = testingPkg.createInMemoryRepositories();
+      const cliRun = await cliPkg.runAuthCli({
+        argv: ['bootstrap'],
+        createDeps: () => ({
+          permissionSnapshots: cliRepos.permissionSnapshots,
+          roles: cliRepos.roles,
+          users: cliRepos.users,
+        }),
+        permissions: corePkg.DEFAULT_AUTH_PERMISSIONS,
+        roles: [
+          {
+            code: 'USER',
+            name: 'User',
+            description: 'Standard user',
+            permissionKeys: ['users:read'],
+            isSystem: true,
+          },
+        ],
+        loadSeedUsers: () => [{ userId: 'esm.seeded', password: 'Password1!', roleCodes: ['USER'] }],
       });
-      const ctx = await rbac.resolveUserAuthContext(approved);
+      assert.equal(cliRun.exitCode, 0);
+
+      const seededUser = await cliRepos.users.findByUserId('esm.seeded');
+      assert.ok(seededUser);
+      const rbac = new corePkg.RbacEngine({
+        roles: cliRepos.roles,
+        permissionSnapshots: cliRepos.permissionSnapshots,
+      });
+      const ctx = await rbac.resolveUserAuthContext(seededUser);
       assert.equal(ctx.permissions.has('users:read'), true);
-      assert.equal(ctx.permissions.has('roles:write'), false);
+      assert.equal(ctx.permissions.has('roles:delete'), false);
 
       console.log('ESM_SMOKE_OK');
     `;
@@ -299,7 +340,7 @@ describe("Dual ESM/CJS packaging & npm pack .tgz smoke tests", () => {
         expect(output.trim()).toBe("ESM_SMOKE_OK");
     });
 
-    it("requires all 8 subpaths and executes an in-memory auth + RBAC flow in a real Node CJS process", () => {
+    it("requires all 8 subpaths and executes Dev Kit flows in a real Node CJS process", () => {
         const cjsScript = `
       const assert = require('node:assert/strict');
       const rootPkg = require('auth-framework');
@@ -311,11 +352,44 @@ describe("Dual ESM/CJS packaging & npm pack .tgz smoke tests", () => {
       const cliPkg = require('auth-framework/cli');
       const testingPkg = require('auth-framework/testing');
 
+      // Verify new Dev Kit exports across all 8 subpaths
       assert.equal(typeof rootPkg.createAuthKit, 'function');
+      assert.equal(typeof rootPkg.createQuickstartAuthKit, 'function');
+      assert.equal(typeof rootPkg.createInMemoryRbacCache, 'function');
+      assert.equal(typeof rootPkg.createInMemoryLoginAttemptLimiter, 'function');
+      assert.equal(typeof rootPkg.createInMemoryRepositories, 'function');
+      assert.equal(typeof rootPkg.emitAuditEvent, 'function');
+      assert.equal(rootPkg.ErrorCode.NOT_IMPLEMENTED, 'NOT_IMPLEMENTED');
+
       assert.equal(typeof corePkg.RbacEngine, 'function');
+      assert.equal(typeof corePkg.createInMemoryRbacCache, 'function');
+      assert.equal(typeof corePkg.createInMemoryLoginAttemptLimiter, 'function');
+      assert.equal(corePkg.ErrorCode.NOT_IMPLEMENTED, 'NOT_IMPLEMENTED');
+      for (const removedCode of [
+        'AUTH_ACCOUNT_REJECTED',
+        'AUTH_REFRESH_TOKEN_INVALID',
+        'AUTH_REFRESH_TOKEN_EXPIRED',
+        'PASSWORD_CURRENT_INVALID',
+        'ROLE_ALREADY_EXISTS',
+      ]) {
+        assert.equal(removedCode in corePkg.ErrorCode, false, 'Removed ErrorCode leaked: ' + removedCode);
+      }
+
       assert.equal(typeof mongoosePkg.createMongooseRepositories, 'function');
+      assert.equal(typeof mongoosePkg.createCoreUserSchema, 'function');
+      assert.equal(typeof mongoosePkg.createMongooseUserRepository, 'function');
+      assert.equal(typeof mongoosePkg.createMongooseErrorMapper, 'function');
       assert.equal(typeof mongoosePkg.createMongoosePasswordResetTokenStore, 'function');
+      for (const removedSymbol of [
+        'createDefaultUserSchema',
+        'DefaultMongooseUserRepository',
+        'createDefaultMongooseUserRepository',
+      ]) {
+        assert.equal(removedSymbol in mongoosePkg, false, 'Removed mongoose export leaked: ' + removedSymbol);
+      }
+
       assert.equal(typeof expressPkg.createAuthKit, 'function');
+      assert.equal(typeof expressPkg.createQuickstartAuthKit, 'function');
       assert.equal(typeof expressPkg.createErrorHandler, 'function');
       assert.equal(typeof resetPkg.PasswordResetService, 'function');
       assert.equal(typeof resetPkg.createPasswordResetRouter, 'function');
@@ -324,63 +398,68 @@ describe("Dual ESM/CJS packaging & npm pack .tgz smoke tests", () => {
       assert.equal(typeof resetMongoosePkg.createPasswordResetTokenModel, 'function');
       assert.equal(typeof cliPkg.initPermissionSnapshot, 'function');
       assert.equal(typeof cliPkg.seedRoles, 'function');
+      assert.equal(typeof cliPkg.seedUsers, 'function');
+      assert.equal(typeof cliPkg.bootstrapAuth, 'function');
+      assert.equal(typeof cliPkg.runAuthCli, 'function');
       assert.equal(typeof testingPkg.InMemoryUserRepository, 'function');
       assert.equal(typeof testingPkg.createInMemoryRepositories, 'function');
 
       (async () => {
-        const repos = testingPkg.createInMemoryRepositories();
-        await cliPkg.initPermissionSnapshot(
-          { permissionSnapshots: repos.permissionSnapshots },
-          corePkg.DEFAULT_AUTH_PERMISSIONS,
-        );
-        await cliPkg.seedRoles(
-          { roles: repos.roles, permissionSnapshots: repos.permissionSnapshots },
-          [
-            {
-              code: 'USER',
-              name: 'User',
-              description: 'Default standard user',
-              permissionKeys: ['users:read'],
-              isSystem: true,
-            },
-          ],
-        );
+        const mongoMapper = mongoosePkg.createMongooseErrorMapper();
+        const mappedConflict = mongoMapper({ code: 11000, keyPattern: { userId: 1 } });
+        assert.equal(mappedConflict?.statusCode, 409);
+        assert.equal(mappedConflict?.code, corePkg.ErrorCode.CONFLICT);
 
-        const authKit = rootPkg.createAuthKit({
-          jwt: { accessSecret: 's'.repeat(32), accessExpiresIn: '15m' },
-          refreshToken: { ttlDays: 7, transport: 'body' },
-          repositories: repos,
+        const auditEvents = [];
+        const quickstart = await rootPkg.createQuickstartAuthKit({
+          policy: { signupPolicy: 'AUTO_ACTIVE' },
+          cache: rootPkg.createInMemoryRbacCache({ ttlMs: 30_000 }),
+          loginAttemptLimiter: rootPkg.createInMemoryLoginAttemptLimiter({ maxAttempts: 5 }),
+          onAuditEvent: (event) => { auditEvents.push(event.type); },
+          seedUsers: [{ userId: 'cjs.admin', password: 'Password1!', roleCodes: ['SUPER_ADMIN'] }],
         });
+        assert.equal(typeof quickstart.createRouter, 'function');
+        assert.ok(quickstart.createRouter());
 
-        const signup = await authKit.services.auth.signup({
-          userId: 'cjs.tester',
-          password: 'Password1!',
-        });
-        const user = await repos.users.findById(signup.id);
-        assert.ok(user);
-        const role = await repos.roles.findActiveByCode('USER');
-        assert.ok(role);
-        const approved = await repos.users.approve(user.id, {
-          approvedBy: 'system',
-          approvedAt: new Date(),
-          roleIds: [role.id],
-        });
-        assert.ok(approved);
-
-        const login = await authKit.services.auth.login(
-          { userId: 'cjs.tester', password: 'Password1!' },
+        const login = await quickstart.services.auth.login(
+          { userId: 'cjs.admin', password: 'Password1!' },
           { ip: '127.0.0.1', userAgent: 'cjs-smoke' },
         );
         assert.equal(typeof login.accessToken, 'string');
         assert.equal(typeof login.refreshToken, 'string');
+        assert.ok(auditEvents.includes('auth.login.succeeded'));
 
-        const rbac = new corePkg.RbacEngine({
-          roles: repos.roles,
-          permissionSnapshots: repos.permissionSnapshots,
+        const cliRepos = testingPkg.createInMemoryRepositories();
+        const cliRun = await cliPkg.runAuthCli({
+          argv: ['bootstrap'],
+          createDeps: () => ({
+            permissionSnapshots: cliRepos.permissionSnapshots,
+            roles: cliRepos.roles,
+            users: cliRepos.users,
+          }),
+          permissions: corePkg.DEFAULT_AUTH_PERMISSIONS,
+          roles: [
+            {
+              code: 'USER',
+              name: 'User',
+              description: 'Standard user',
+              permissionKeys: ['users:read'],
+              isSystem: true,
+            },
+          ],
+          loadSeedUsers: () => [{ userId: 'cjs.seeded', password: 'Password1!', roleCodes: ['USER'] }],
         });
-        const ctx = await rbac.resolveUserAuthContext(approved);
+        assert.equal(cliRun.exitCode, 0);
+
+        const seededUser = await cliRepos.users.findByUserId('cjs.seeded');
+        assert.ok(seededUser);
+        const rbac = new corePkg.RbacEngine({
+          roles: cliRepos.roles,
+          permissionSnapshots: cliRepos.permissionSnapshots,
+        });
+        const ctx = await rbac.resolveUserAuthContext(seededUser);
         assert.equal(ctx.permissions.has('users:read'), true);
-        assert.equal(ctx.permissions.has('roles:write'), false);
+        assert.equal(ctx.permissions.has('roles:delete'), false);
 
         console.log('CJS_SMOKE_OK');
       })().catch((err) => {
@@ -397,7 +476,7 @@ describe("Dual ESM/CJS packaging & npm pack .tgz smoke tests", () => {
         expect(output.trim()).toBe("CJS_SMOKE_OK");
     });
 
-    it("loads all non-mongoose subpaths (including ./password-reset) without optional mongoose installed", () => {
+    it("loads all non-mongoose subpaths (including quickstart & ./password-reset) without optional mongoose installed", () => {
         const esmNoMongoose = `
       import assert from 'node:assert/strict';
       import * as rootPkg from 'auth-framework';
@@ -408,11 +487,19 @@ describe("Dual ESM/CJS packaging & npm pack .tgz smoke tests", () => {
       import * as testingPkg from 'auth-framework/testing';
 
       assert.equal(typeof rootPkg.createAuthKit, 'function');
+      assert.equal(typeof rootPkg.createQuickstartAuthKit, 'function');
       assert.equal(typeof corePkg.RbacEngine, 'function');
+      assert.equal(typeof corePkg.createInMemoryRbacCache, 'function');
+      assert.equal(typeof corePkg.createInMemoryLoginAttemptLimiter, 'function');
       assert.equal(typeof expressPkg.createAuthKit, 'function');
+      assert.equal(typeof expressPkg.createQuickstartAuthKit, 'function');
       assert.equal(typeof resetPkg.PasswordResetService, 'function');
-      assert.equal(typeof cliPkg.initPermissionSnapshot, 'function');
+      assert.equal(typeof cliPkg.bootstrapAuth, 'function');
+      assert.equal(typeof cliPkg.runAuthCli, 'function');
       assert.equal(typeof testingPkg.InMemoryUserRepository, 'function');
+
+      const kit = await rootPkg.createQuickstartAuthKit();
+      assert.ok(kit.createRouter());
       console.log('ESM_NO_MONGOOSE_OK');
     `;
 
@@ -426,12 +513,25 @@ describe("Dual ESM/CJS packaging & npm pack .tgz smoke tests", () => {
       const testingPkg = require('auth-framework/testing');
 
       assert.equal(typeof rootPkg.createAuthKit, 'function');
+      assert.equal(typeof rootPkg.createQuickstartAuthKit, 'function');
       assert.equal(typeof corePkg.RbacEngine, 'function');
+      assert.equal(typeof corePkg.createInMemoryRbacCache, 'function');
+      assert.equal(typeof corePkg.createInMemoryLoginAttemptLimiter, 'function');
       assert.equal(typeof expressPkg.createAuthKit, 'function');
+      assert.equal(typeof expressPkg.createQuickstartAuthKit, 'function');
       assert.equal(typeof resetPkg.PasswordResetService, 'function');
-      assert.equal(typeof cliPkg.initPermissionSnapshot, 'function');
+      assert.equal(typeof cliPkg.bootstrapAuth, 'function');
+      assert.equal(typeof cliPkg.runAuthCli, 'function');
       assert.equal(typeof testingPkg.InMemoryUserRepository, 'function');
-      console.log('CJS_NO_MONGOOSE_OK');
+
+      (async () => {
+        const kit = await rootPkg.createQuickstartAuthKit();
+        assert.ok(kit.createRouter());
+        console.log('CJS_NO_MONGOOSE_OK');
+      })().catch((err) => {
+        console.error(err);
+        process.exit(1);
+      });
     `;
 
         const esmOut = execFileSync(process.execPath, ["--input-type=module", "-e", esmNoMongoose], {
@@ -449,42 +549,92 @@ describe("Dual ESM/CJS packaging & npm pack .tgz smoke tests", () => {
 
     it("resolves .d.ts declarations cleanly under both ESM (NodeNext) and CJS (CommonJS) TypeScript consumers", () => {
         const sampleConsumerSource = `
-import { createAuthKit, type CoreUser } from 'auth-framework';
+import {
+  ErrorCode,
+  createAuthKit,
+  createInMemoryLoginAttemptLimiter,
+  createInMemoryRbacCache,
+  createQuickstartAuthKit,
+  type AuthAuditEvent,
+  type CoreUser,
+  type JwtConfig,
+} from 'auth-framework';
 import { RbacEngine, type DefaultAuthPermissionKey } from 'auth-framework/core';
-import { createMongooseRepositories } from 'auth-framework/mongoose';
+import {
+  createCoreUserSchema,
+  createMongooseErrorMapper,
+  createMongooseRepositories,
+  createMongooseUserRepository,
+  type CoreUserDoc,
+  type MongooseUserExtension,
+} from 'auth-framework/mongoose';
 import { createErrorHandler } from 'auth-framework/express';
 import { PasswordResetService, createPasswordResetRouter } from 'auth-framework/password-reset';
 import { createMongoosePasswordResetTokenStore } from 'auth-framework/password-reset/mongoose';
-import { initPermissionSnapshot } from 'auth-framework/cli';
+import { bootstrapAuth, initPermissionSnapshot, runAuthCli } from 'auth-framework/cli';
 import { createInMemoryRepositories, InMemoryUserRepository } from 'auth-framework/testing';
 
 interface HostUser extends CoreUser {
   department: string;
 }
 
+interface HostUserDoc extends CoreUserDoc {
+  department: string;
+}
+
 type HostPermission = DefaultAuthPermissionKey | 'reports:export';
 
 const repos = createInMemoryRepositories<HostUser>();
+const jwt: JwtConfig = { algorithm: 'HS256', accessSecret: 'x'.repeat(32), accessExpiresIn: '15m' };
+const cache = createInMemoryRbacCache({ ttlMs: 30_000 });
+const limiter = createInMemoryLoginAttemptLimiter({ maxAttempts: 5 });
+
 const kit = createAuthKit<HostUser, HostPermission>({
-  jwt: { accessSecret: 'x'.repeat(32), accessExpiresIn: '15m' },
+  jwt,
   refreshToken: { ttlDays: 7, transport: 'body' },
   repositories: repos,
+  cache,
+  loginAttemptLimiter: limiter,
+  policy: { signupPolicy: 'AUTO_ACTIVE' },
+  onAuditEvent: (event: AuthAuditEvent) => {
+    void event.type;
+  },
 });
+
+const unifiedRouter = kit.createRouter();
+const errorHandler = createErrorHandler({ errorMappers: [createMongooseErrorMapper()] });
+const userExtension: MongooseUserExtension<HostUser, { department: string }, { department?: string }, { department?: string }, HostUserDoc> = {
+  extraFields: { department: { type: String, required: true } },
+  toDomainExtra: (doc) => ({ department: doc.department }),
+  toCreateDocExtra: (input) => ({ department: input.department }),
+};
 
 const rbac = new RbacEngine<HostUser, HostPermission>({
   roles: repos.roles,
   permissionSnapshots: repos.permissionSnapshots,
+  cache,
 });
+
+const notImplementedCode: ErrorCode = ErrorCode.NOT_IMPLEMENTED;
 
 export const verifyTypes = {
   kit,
+  unifiedRouter,
+  errorHandler,
+  userExtension,
   rbac,
+  notImplementedCode,
+  createQuickstartAuthKit,
+  createCoreUserSchema,
   createMongooseRepositories,
-  createErrorHandler,
+  createMongooseUserRepository,
+  createMongooseErrorMapper,
   PasswordResetService,
   createPasswordResetRouter,
   createMongoosePasswordResetTokenStore,
+  bootstrapAuth,
   initPermissionSnapshot,
+  runAuthCli,
   InMemoryUserRepository,
 };
 `;

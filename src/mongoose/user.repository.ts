@@ -1,8 +1,9 @@
-import type { Model, Types } from "mongoose";
+import type { Model } from "mongoose";
 import { AppError, ErrorCode } from "../core/errors/app-error.js";
 import type {
     ApproveUserInput,
     BaseListUsersQuery,
+    CoreUser,
     CreateCoreUserInput,
     RejectUserInput,
     SoftDeleteUserInput,
@@ -13,16 +14,29 @@ import {
     isMongoDuplicateKeyError,
     parseObjectId,
     requireObjectId,
-    type DefaultUser,
-    type DefaultUserCreateExtra,
-    type DefaultUserDoc,
-    type DefaultUserListFilter,
-    type DefaultUserUpdateExtra,
+    type CoreUserDoc,
+    type LeanCoreUserDoc,
+    type MongooseUserRepositoryOptions,
 } from "./types.js";
 
-interface LeanDefaultUserDoc extends DefaultUserDoc {
-    _id: Types.ObjectId;
-}
+const DEFAULT_SEARCH_FIELDS: readonly string[] = ["userId"];
+
+const PROTECTED_CORE_USER_FIELDS = new Set<string>([
+    "_id",
+    "id",
+    "userId",
+    "passwordHash",
+    "status",
+    "rejectedReason",
+    "approvedBy",
+    "approvedAt",
+    "roleIds",
+    "tokenVersion",
+    "deletedAt",
+    "deletedBy",
+    "createdAt",
+    "updatedAt",
+]);
 
 function normalizeUserId(userId: string): string {
     return userId.trim().toLowerCase();
@@ -32,36 +46,74 @@ function escapeRegex(value: string): string {
     return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function toDefaultUser(doc: LeanDefaultUserDoc): DefaultUser {
-    return {
-        id: doc._id.toString(),
-        userId: doc.userId,
-        org: doc.org,
-        partname: doc.partname,
-        passwordHash: doc.passwordHash,
-        status: doc.status,
-        rejectedReason: doc.rejectedReason ?? null,
-        approvedBy: doc.approvedBy ? doc.approvedBy.toString() : null,
-        approvedAt: doc.approvedAt ?? null,
-        roleIds: (doc.roleIds ?? []).map((roleId) => roleId.toString()),
-        tokenVersion: doc.tokenVersion,
-        deletedAt: doc.deletedAt ?? null,
-        deletedBy: doc.deletedBy ? doc.deletedBy.toString() : null,
-        createdAt: doc.createdAt,
-        updatedAt: doc.updatedAt,
-    };
+function extractSafeUpdateFields(input: unknown): Record<string, unknown> {
+    if (typeof input !== "object" || input === null) {
+        return {};
+    }
+
+    const fields: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+        if (value !== undefined && !PROTECTED_CORE_USER_FIELDS.has(key)) {
+            fields[key] = value;
+        }
+    }
+    return fields;
 }
 
-export class DefaultMongooseUserRepository implements UserRepository<
-    DefaultUser,
-    DefaultUserCreateExtra,
-    DefaultUserUpdateExtra,
-    DefaultUserListFilter
-> {
-    private readonly model: Model<DefaultUserDoc>;
+export class MongooseUserRepository<
+    TUser extends CoreUser = CoreUser,
+    TCreateExtra = Record<never, never>,
+    TUpdateExtra = Record<never, never>,
+    TListFilter = Record<never, never>,
+    TDoc extends CoreUserDoc = CoreUserDoc,
+> implements UserRepository<TUser, TCreateExtra, TUpdateExtra, TListFilter> {
+    private readonly model: Model<TDoc>;
+    private readonly toDomainExtra?: (doc: LeanCoreUserDoc<TDoc>) => Omit<TUser, keyof CoreUser>;
+    private readonly toCreateDocExtra?: (input: TCreateExtra) => Record<string, unknown>;
+    private readonly toUpdateFields?: (input: TUpdateExtra) => Record<string, unknown>;
+    private readonly buildListFilter?: (
+        query: BaseListUsersQuery & TListFilter,
+        baseFilter: Record<string, unknown>,
+    ) => Record<string, unknown>;
+    private readonly searchFields: readonly string[];
 
-    constructor(model: Model<DefaultUserDoc>) {
+    constructor(
+        model: Model<TDoc>,
+        options?: MongooseUserRepositoryOptions<TUser, TCreateExtra, TUpdateExtra, TListFilter, TDoc>,
+    ) {
         this.model = model;
+        this.toDomainExtra = options?.toDomainExtra;
+        this.toCreateDocExtra = options?.toCreateDocExtra;
+        this.toUpdateFields = options?.toUpdateFields;
+        this.buildListFilter = options?.buildListFilter;
+        this.searchFields = options?.searchFields !== undefined ? [...options.searchFields] : DEFAULT_SEARCH_FIELDS;
+    }
+
+    private toDomain(doc: LeanCoreUserDoc<TDoc>): TUser {
+        const base: CoreUser = {
+            id: doc._id.toString(),
+            userId: doc.userId,
+            passwordHash: doc.passwordHash,
+            status: doc.status,
+            rejectedReason: doc.rejectedReason ?? null,
+            approvedBy: doc.approvedBy ? doc.approvedBy.toString() : null,
+            approvedAt: doc.approvedAt ?? null,
+            roleIds: (doc.roleIds ?? []).map((roleId) => roleId.toString()),
+            tokenVersion: doc.tokenVersion,
+            deletedAt: doc.deletedAt ?? null,
+            deletedBy: doc.deletedBy ? doc.deletedBy.toString() : null,
+            createdAt: doc.createdAt,
+            updatedAt: doc.updatedAt,
+        };
+
+        if (this.toDomainExtra) {
+            return {
+                ...base,
+                ...this.toDomainExtra(doc),
+            } as TUser;
+        }
+
+        return base as TUser;
     }
 
     async existsByUserId(userId: string): Promise<boolean> {
@@ -69,58 +121,58 @@ export class DefaultMongooseUserRepository implements UserRepository<
         return doc !== null;
     }
 
-    async findById(id: string): Promise<DefaultUser | null> {
+    async findById(id: string): Promise<TUser | null> {
         const objectId = parseObjectId(id);
         if (!objectId) {
             return null;
         }
 
-        const doc = await this.model.findById(objectId).lean<LeanDefaultUserDoc>().exec();
-        return doc ? toDefaultUser(doc) : null;
+        const doc = await this.model.findById(objectId).lean<LeanCoreUserDoc<TDoc>>().exec();
+        return doc ? this.toDomain(doc) : null;
     }
 
-    async findActiveById(id: string): Promise<DefaultUser | null> {
+    async findActiveById(id: string): Promise<TUser | null> {
         const objectId = parseObjectId(id);
         if (!objectId) {
             return null;
         }
 
-        const doc = await this.model.findOne({ _id: objectId, deletedAt: null }).lean<LeanDefaultUserDoc>().exec();
-        return doc ? toDefaultUser(doc) : null;
+        const doc = await this.model.findOne({ _id: objectId, deletedAt: null }).lean<LeanCoreUserDoc<TDoc>>().exec();
+        return doc ? this.toDomain(doc) : null;
     }
 
-    async findByUserId(userId: string): Promise<DefaultUser | null> {
+    async findByUserId(userId: string): Promise<TUser | null> {
         const doc = await this.model
             .findOne({ userId: normalizeUserId(userId) })
-            .lean<LeanDefaultUserDoc>()
+            .lean<LeanCoreUserDoc<TDoc>>()
             .exec();
-        return doc ? toDefaultUser(doc) : null;
+        return doc ? this.toDomain(doc) : null;
     }
 
-    async findActiveByUserId(userId: string): Promise<DefaultUser | null> {
+    async findActiveByUserId(userId: string): Promise<TUser | null> {
         const doc = await this.model
             .findOne({
                 userId: normalizeUserId(userId),
                 status: "ACTIVE",
                 deletedAt: null,
             })
-            .lean<LeanDefaultUserDoc>()
+            .lean<LeanCoreUserDoc<TDoc>>()
             .exec();
-        return doc ? toDefaultUser(doc) : null;
+        return doc ? this.toDomain(doc) : null;
     }
 
-    async create(input: CreateCoreUserInput & DefaultUserCreateExtra): Promise<DefaultUser> {
+    async create(input: CreateCoreUserInput & TCreateExtra): Promise<TUser> {
         const uniqueRoleIds = Array.from(new Set(input.roleIds)).map((roleId) => requireObjectId(roleId, "roleIds"));
         const approvedBy =
             input.approvedBy !== undefined && input.approvedBy !== null
                 ? requireObjectId(input.approvedBy, "approvedBy")
                 : null;
+        const extraFields = this.toCreateDocExtra ? this.toCreateDocExtra(input) : {};
 
         try {
-            const created = await this.model.create({
+            const payload = {
+                ...extraFields,
                 userId: normalizeUserId(input.userId),
-                org: input.org,
-                partname: input.partname,
                 passwordHash: input.passwordHash,
                 status: input.status,
                 rejectedReason: input.rejectedReason ?? null,
@@ -130,9 +182,11 @@ export class DefaultMongooseUserRepository implements UserRepository<
                 tokenVersion: 0,
                 deletedAt: null,
                 deletedBy: null,
-            });
+            } as Partial<TDoc>;
 
-            return toDefaultUser(created.toObject() as LeanDefaultUserDoc);
+            const created = await this.model.create(payload);
+
+            return this.toDomain(created.toObject() as LeanCoreUserDoc<TDoc>);
         } catch (error) {
             if (isMongoDuplicateKeyError(error)) {
                 throw new AppError(409, ErrorCode.USER_ALREADY_EXISTS, "User already exists");
@@ -157,7 +211,7 @@ export class DefaultMongooseUserRepository implements UserRepository<
         id: string,
         passwordHash: string,
         options?: UpdatePasswordOptions,
-    ): Promise<DefaultUser | null> {
+    ): Promise<TUser | null> {
         const objectId = parseObjectId(id);
         if (!objectId) {
             return null;
@@ -180,24 +234,25 @@ export class DefaultMongooseUserRepository implements UserRepository<
                 },
                 { returnDocument: "after" },
             )
-            .lean<LeanDefaultUserDoc>()
+            .lean<LeanCoreUserDoc<TDoc>>()
             .exec();
 
-        return updated ? toDefaultUser(updated) : null;
+        return updated ? this.toDomain(updated) : null;
     }
 
-    async approve(id: string, input: ApproveUserInput): Promise<DefaultUser | null> {
+    async approve(id: string, input: ApproveUserInput): Promise<TUser | null> {
         const objectId = parseObjectId(id);
-        if (!objectId) {
+        if (!objectId || input.expectedStatus === "ACTIVE") {
             return null;
         }
 
         const approvedBy = requireObjectId(input.approvedBy, "approvedBy");
         const uniqueRoleIds = Array.from(new Set(input.roleIds)).map((roleId) => requireObjectId(roleId, "roleIds"));
+        const statusFilter = input.expectedStatus !== undefined ? input.expectedStatus : { $ne: "ACTIVE" };
 
         const updated = await this.model
             .findOneAndUpdate(
-                { _id: objectId, deletedAt: null },
+                { _id: objectId, deletedAt: null, status: statusFilter },
                 {
                     $set: {
                         status: "ACTIVE",
@@ -209,13 +264,13 @@ export class DefaultMongooseUserRepository implements UserRepository<
                 },
                 { returnDocument: "after" },
             )
-            .lean<LeanDefaultUserDoc>()
+            .lean<LeanCoreUserDoc<TDoc>>()
             .exec();
 
-        return updated ? toDefaultUser(updated) : null;
+        return updated ? this.toDomain(updated) : null;
     }
 
-    async reject(id: string, input: RejectUserInput): Promise<DefaultUser | null> {
+    async reject(id: string, input: RejectUserInput): Promise<TUser | null> {
         const objectId = parseObjectId(id);
         if (!objectId) {
             return null;
@@ -225,7 +280,7 @@ export class DefaultMongooseUserRepository implements UserRepository<
 
         const updated = await this.model
             .findOneAndUpdate(
-                { _id: objectId, deletedAt: null },
+                { _id: objectId, deletedAt: null, status: "PENDING" },
                 {
                     $set: {
                         status: "REJECTED",
@@ -236,13 +291,13 @@ export class DefaultMongooseUserRepository implements UserRepository<
                 },
                 { returnDocument: "after" },
             )
-            .lean<LeanDefaultUserDoc>()
+            .lean<LeanCoreUserDoc<TDoc>>()
             .exec();
 
-        return updated ? toDefaultUser(updated) : null;
+        return updated ? this.toDomain(updated) : null;
     }
 
-    async addRoles(id: string, roleIds: readonly string[]): Promise<DefaultUser | null> {
+    async addRoles(id: string, roleIds: readonly string[]): Promise<TUser | null> {
         const objectId = parseObjectId(id);
         if (!objectId) {
             return null;
@@ -260,13 +315,13 @@ export class DefaultMongooseUserRepository implements UserRepository<
                 },
                 { returnDocument: "after" },
             )
-            .lean<LeanDefaultUserDoc>()
+            .lean<LeanCoreUserDoc<TDoc>>()
             .exec();
 
-        return updated ? toDefaultUser(updated) : null;
+        return updated ? this.toDomain(updated) : null;
     }
 
-    async removeRole(id: string, roleId: string): Promise<DefaultUser | null> {
+    async removeRole(id: string, roleId: string): Promise<TUser | null> {
         const objectId = parseObjectId(id);
         if (!objectId) {
             return null;
@@ -287,13 +342,13 @@ export class DefaultMongooseUserRepository implements UserRepository<
                 },
                 { returnDocument: "after" },
             )
-            .lean<LeanDefaultUserDoc>()
+            .lean<LeanCoreUserDoc<TDoc>>()
             .exec();
 
-        return updated ? toDefaultUser(updated) : null;
+        return updated ? this.toDomain(updated) : null;
     }
 
-    async softDelete(id: string, input: SoftDeleteUserInput): Promise<DefaultUser | null> {
+    async softDelete(id: string, input: SoftDeleteUserInput): Promise<TUser | null> {
         const objectId = parseObjectId(id);
         if (!objectId) {
             return null;
@@ -313,10 +368,10 @@ export class DefaultMongooseUserRepository implements UserRepository<
                 },
                 { returnDocument: "after" },
             )
-            .lean<LeanDefaultUserDoc>()
+            .lean<LeanCoreUserDoc<TDoc>>()
             .exec();
 
-        return updated ? toDefaultUser(updated) : null;
+        return updated ? this.toDomain(updated) : null;
     }
 
     async hasActiveUserWithRole(roleId: string): Promise<boolean> {
@@ -329,28 +384,23 @@ export class DefaultMongooseUserRepository implements UserRepository<
         return doc !== null;
     }
 
-    async list(query: BaseListUsersQuery & DefaultUserListFilter): Promise<{ items: DefaultUser[]; total: number }> {
-        const filter: Record<string, unknown> = {};
+    async list(query: BaseListUsersQuery & TListFilter): Promise<{ items: TUser[]; total: number }> {
+        const baseFilter: Record<string, unknown> = {};
 
         if (!query.includeDeleted) {
-            filter.deletedAt = null;
+            baseFilter.deletedAt = null;
         }
         if (query.status !== undefined) {
-            filter.status = query.status;
-        }
-        if (query.org !== undefined) {
-            filter.org = query.org;
-        }
-        if (query.partname !== undefined) {
-            filter.partname = query.partname;
+            baseFilter.status = query.status;
         }
         const trimmedSearch = query.search?.trim();
-        if (trimmedSearch !== undefined && trimmedSearch.length > 0) {
+        if (trimmedSearch !== undefined && trimmedSearch.length > 0 && this.searchFields.length > 0) {
             // eslint-disable-next-line security/detect-non-literal-regexp -- Input is safely escaped via escapeRegex()
             const safeRegex = new RegExp(escapeRegex(trimmedSearch), "i");
-            filter.$or = [{ userId: safeRegex }, { org: safeRegex }, { partname: safeRegex }];
+            baseFilter.$or = this.searchFields.map((field) => ({ [field]: safeRegex }));
         }
 
+        const filter = this.buildListFilter ? this.buildListFilter(query, baseFilter) : baseFilter;
         const skip = Math.max(0, (query.page - 1) * query.limit);
 
         const [docs, total] = await Promise.all([
@@ -359,40 +409,46 @@ export class DefaultMongooseUserRepository implements UserRepository<
                 .sort({ createdAt: -1, _id: -1 })
                 .skip(skip)
                 .limit(query.limit)
-                .lean<LeanDefaultUserDoc[]>()
+                .lean<LeanCoreUserDoc<TDoc>[]>()
                 .exec(),
             this.model.countDocuments(filter).exec(),
         ]);
 
         return {
-            items: docs.map(toDefaultUser),
+            items: docs.map((doc) => this.toDomain(doc)),
             total,
         };
     }
 
-    async updateProfile(id: string, input: DefaultUserUpdateExtra): Promise<DefaultUser | null> {
+    async updateProfile(id: string, input: TUpdateExtra): Promise<TUser | null> {
         const objectId = parseObjectId(id);
         if (!objectId) {
             return null;
         }
 
-        const updateFields: Partial<Pick<DefaultUserDoc, "org" | "partname">> = {};
-        if (input.org !== undefined) {
-            updateFields.org = input.org;
-        }
-        if (input.partname !== undefined) {
-            updateFields.partname = input.partname;
+        const updateFields = this.toUpdateFields ? this.toUpdateFields(input) : extractSafeUpdateFields(input);
+        if (Object.keys(updateFields).length === 0) {
+            return this.findActiveById(id);
         }
 
         const updated = await this.model
             .findOneAndUpdate({ _id: objectId, deletedAt: null }, { $set: updateFields }, { returnDocument: "after" })
-            .lean<LeanDefaultUserDoc>()
+            .lean<LeanCoreUserDoc<TDoc>>()
             .exec();
 
-        return updated ? toDefaultUser(updated) : null;
+        return updated ? this.toDomain(updated) : null;
     }
 }
 
-export function createDefaultMongooseUserRepository(userModel: Model<DefaultUserDoc>): DefaultMongooseUserRepository {
-    return new DefaultMongooseUserRepository(userModel);
+export function createMongooseUserRepository<
+    TUser extends CoreUser = CoreUser,
+    TCreateExtra = Record<never, never>,
+    TUpdateExtra = Record<never, never>,
+    TListFilter = Record<never, never>,
+    TDoc extends CoreUserDoc = CoreUserDoc,
+>(
+    userModel: Model<TDoc>,
+    options?: MongooseUserRepositoryOptions<TUser, TCreateExtra, TUpdateExtra, TListFilter, TDoc>,
+): MongooseUserRepository<TUser, TCreateExtra, TUpdateExtra, TListFilter, TDoc> {
+    return new MongooseUserRepository(userModel, options);
 }

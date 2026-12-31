@@ -2,35 +2,16 @@ import cookieParser from "cookie-parser";
 import express, { type Express } from "express";
 import helmet from "helmet";
 import mongoose from "mongoose";
-import { z } from "zod";
+import type { DefaultAuthPermissionKey, RefreshTokenConfig, RefreshTokenStore } from "../../../src/core/index.js";
 import {
-    BaseListUsersQuerySchema,
-    createDefaultPasswordSchema,
-    createDefaultUserIdSchema,
-    type DefaultAuthPermissionKey,
-    type RefreshTokenConfig,
-    type RefreshTokenStore,
-} from "../../../src/core/index.js";
-import {
-    clearRefreshTokenCookie,
     createAuthKit,
     createErrorHandler,
     notFoundHandler,
     requestIdMiddleware,
     sendSerializedSuccess,
 } from "../../../src/express/index.js";
-import {
-    createMongooseRepositories,
-    type DefaultUser,
-    type DefaultUserCreateExtra,
-    type DefaultUserListFilter,
-    type DefaultUserUpdateExtra,
-} from "../../../src/mongoose/index.js";
-import {
-    PasswordResetService,
-    createPasswordResetRouter,
-    type MailProvider,
-} from "../../../src/password-reset/index.js";
+import { createMongooseErrorMapper } from "../../../src/mongoose/index.js";
+import type { MailProvider } from "../../../src/password-reset/index.js";
 import { createMongoosePasswordResetTokenStore } from "../../../src/password-reset/mongoose.js";
 import type { AppEnv } from "./config/env.js";
 import { createRequestLoggerMiddleware } from "./http/request-logger.js";
@@ -38,6 +19,18 @@ import { createLogger, type AppLogger } from "./logger/winston-logger.js";
 import { createMailProvider } from "./mail/create-mail-provider.js";
 import { mountSwagger } from "./openapi/registry.js";
 import "./openapi/routes.js";
+import {
+    ObjectIdParamSchema,
+    ObjectIdUserRoleParamSchema,
+    ReferenceListUsersQuerySchema,
+    ReferenceSignupBodySchema,
+    ReferenceUpdateUserBodySchema,
+    createReferenceRepositories,
+    type ReferenceUser,
+    type ReferenceUserCreateExtra,
+    type ReferenceUserListFilter,
+    type ReferenceUserUpdateExtra,
+} from "./users/reference-user.js";
 
 export interface AppDependencies {
     env: AppEnv;
@@ -47,40 +40,6 @@ export interface AppDependencies {
 }
 
 type DatabaseStatus = "disconnected" | "connected" | "connecting" | "disconnecting";
-
-const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/;
-
-const ObjectIdSchema = z.string().regex(OBJECT_ID_REGEX, "Must be a valid 24-character hexadecimal ObjectId");
-
-const ObjectIdParamSchema = z.object({
-    id: ObjectIdSchema,
-});
-
-const ObjectIdUserRoleParamSchema = z.object({
-    id: ObjectIdSchema,
-    roleId: ObjectIdSchema,
-});
-
-const ReferenceSignupBodySchema = z.object({
-    userId: createDefaultUserIdSchema(),
-    password: createDefaultPasswordSchema(),
-    org: z.string().trim().min(1, "org is required").max(100),
-    partname: z.string().trim().min(1, "partname is required").max(100),
-});
-
-const ReferenceListUsersQuerySchema = BaseListUsersQuerySchema.extend({
-    org: z.string().trim().min(1).max(100).optional(),
-    partname: z.string().trim().min(1).max(100).optional(),
-});
-
-const ReferenceUpdateUserBodySchema = z
-    .object({
-        org: z.string().trim().min(1, "org cannot be empty").max(100).optional(),
-        partname: z.string().trim().min(1, "partname cannot be empty").max(100).optional(),
-    })
-    .refine((data) => data.org !== undefined || data.partname !== undefined, {
-        message: "At least one of org or partname must be provided",
-    });
 
 function getDatabaseStatus(readyState: number): DatabaseStatus {
     switch (readyState) {
@@ -104,9 +63,12 @@ export function createApp(deps: AppDependencies): Express {
             logLevel: env.LOG_LEVEL,
         });
 
-    const repositories = createMongooseRepositories({ connection: mongoose.connection });
+    const repositories = createReferenceRepositories(mongoose.connection);
     const refreshTokenStore = deps.refreshTokenStore ?? repositories.refreshTokenStore;
     const mailProvider = deps.mailProvider ?? createMailProvider(env, logger);
+    const passwordResetTokenStore = createMongoosePasswordResetTokenStore({
+        connection: mongoose.connection,
+    });
 
     const refreshTokenConfig: RefreshTokenConfig = {
         ttlDays: env.REFRESH_TOKEN_TTL_DAYS,
@@ -120,11 +82,11 @@ export function createApp(deps: AppDependencies): Express {
     };
 
     const authKit = createAuthKit<
-        DefaultUser,
+        ReferenceUser,
         DefaultAuthPermissionKey,
-        DefaultUserCreateExtra,
-        DefaultUserUpdateExtra,
-        DefaultUserListFilter
+        ReferenceUserCreateExtra,
+        ReferenceUserUpdateExtra,
+        ReferenceUserListFilter
     >({
         jwt: {
             accessSecret: env.JWT_ACCESS_SECRET,
@@ -142,23 +104,16 @@ export function createApp(deps: AppDependencies): Express {
             idParamSchema: ObjectIdParamSchema,
             userRoleParamSchema: ObjectIdUserRoleParamSchema,
         },
-    });
-
-    const passwordResetTokenStore = createMongoosePasswordResetTokenStore({
-        connection: mongoose.connection,
-    });
-    const passwordResetService = new PasswordResetService<DefaultUser>({
-        config: {
-            enabled: env.ENABLE_EMAIL_PASSWORD_RESET,
-            tokenTtlMinutes: env.PASSWORD_RESET_TOKEN_TTL_MIN,
-            resetUrlBase: env.PASSWORD_RESET_URL_BASE,
-            mailFixedDomain: env.MAIL_FIXED_DOMAIN,
+        passwordReset: {
+            config: {
+                enabled: env.ENABLE_EMAIL_PASSWORD_RESET,
+                tokenTtlMinutes: env.PASSWORD_RESET_TOKEN_TTL_MIN,
+                resetUrlBase: env.PASSWORD_RESET_URL_BASE,
+                mailFixedDomain: env.MAIL_FIXED_DOMAIN,
+            },
+            tokenStore: passwordResetTokenStore,
+            mailProvider,
         },
-        users: repositories.users,
-        tokenStore: passwordResetTokenStore,
-        refreshTokenStore,
-        mailProvider,
-        logger,
     });
 
     const app = express();
@@ -179,54 +134,39 @@ export function createApp(deps: AppDependencies): Express {
     });
 
     app.use(
-        "/api/v1/auth/password-reset",
-        createPasswordResetRouter<DefaultUser>({
-            service: passwordResetService,
-            onConfirmSuccess: (res) => {
-                if (refreshTokenConfig.transport === "cookie") {
-                    clearRefreshTokenCookie(res, refreshTokenConfig);
-                }
+        "/api/v1",
+        authKit.createRouter({
+            auth: {
+                signupBodySchema: ReferenceSignupBodySchema,
+                extractSignupExtra: (body) => ({
+                    org: body.org,
+                    partname: body.partname,
+                }),
+            },
+            userProfileCrud: {
+                listQuerySchema: ReferenceListUsersQuerySchema,
+                extractListFilter: (query) => ({
+                    org: query.org,
+                    partname: query.partname,
+                }),
+                updateBodySchema: ReferenceUpdateUserBodySchema,
+                extractUpdateExtra: (body) => ({
+                    org: body.org,
+                    partname: body.partname,
+                }),
             },
         }),
     );
 
-    app.use(
-        "/api/v1/auth",
-        authKit.routers.createAuthRouter({
-            signupBodySchema: ReferenceSignupBodySchema,
-            extractSignupExtra: (body) => ({
-                org: body.org,
-                partname: body.partname,
-            }),
-        }),
-    );
-
-    // Mount static /me & /me/password before parameterized /:id routes
-    app.use("/api/v1/users", authKit.routers.createUserSelfRouter());
-    app.use(
-        "/api/v1/users",
-        authKit.routers.createUserProfileCrudRouter({
-            listQuerySchema: ReferenceListUsersQuerySchema,
-            extractListFilter: (query) => ({
-                org: query.org,
-                partname: query.partname,
-            }),
-            updateBodySchema: ReferenceUpdateUserBodySchema,
-            extractUpdateExtra: (body) => ({
-                org: body.org,
-                partname: body.partname,
-            }),
-        }),
-    );
-    app.use("/api/v1/users", authKit.routers.createUserAdminActionsRouter());
-
-    app.use("/api/v1/roles", authKit.routers.createRolesRouter());
-    app.use("/api/v1/permissions", authKit.routers.createPermissionsRouter());
-
     mountSwagger(app, env);
 
     app.use(notFoundHandler);
-    app.use(createErrorHandler(logger));
+    app.use(
+        createErrorHandler({
+            logger,
+            errorMappers: [createMongooseErrorMapper()],
+        }),
+    );
 
     return app;
 }

@@ -36,6 +36,12 @@ export interface AuthRouterDependencies<
     passwordSchema?: z.ZodType<string>;
 }
 
+export interface AuthRateLimiters {
+    signup?: RequestHandler;
+    login?: RequestHandler;
+    refresh?: RequestHandler;
+}
+
 export interface AuthRouterOptions<
     TCreateExtra = Record<never, never>,
     TSignupBody extends { userId: string; password: string } = {
@@ -46,6 +52,14 @@ export interface AuthRouterOptions<
     signupBodySchema?: z.ZodType<TSignupBody>;
     extractSignupExtra?: (body: TSignupBody) => TCreateExtra;
     loginBodySchema?: z.ZodType<LoginBody>;
+    rateLimiters?: AuthRateLimiters;
+}
+
+function withOptionalMiddleware(
+    middleware: RequestHandler | undefined,
+    ...handlers: RequestHandler[]
+): RequestHandler[] {
+    return middleware ? [middleware, ...handlers] : handlers;
 }
 
 function extractSessionMetadata(req: Request): SessionMetadata {
@@ -111,56 +125,77 @@ export function createAuthRouter<
         });
     const loginBodySchema: z.ZodType<LoginBody> = options?.loginBodySchema ?? createLoginBodySchema();
 
-    router.post("/signup", validateRequest({ body: signupBodySchema }), async (req, res, next) => {
-        try {
-            const body = (getValidated<TSignupBody>(req)?.body ?? req.body) as TSignupBody;
-            const signupInput: SignupInput<TCreateExtra> = options?.extractSignupExtra
-                ? ({
-                      ...options.extractSignupExtra(body),
-                      userId: body.userId,
-                      password: body.password,
-                  } as SignupInput<TCreateExtra>)
-                : (body as unknown as SignupInput<TCreateExtra>);
+    router.post(
+        "/signup",
+        ...withOptionalMiddleware(
+            options?.rateLimiters?.signup,
+            validateRequest({ body: signupBodySchema }),
+            async (req, res, next) => {
+                try {
+                    const body = (getValidated<TSignupBody>(req)?.body ?? req.body) as TSignupBody;
+                    const signupInput: SignupInput<TCreateExtra> = options?.extractSignupExtra
+                        ? ({
+                              ...options.extractSignupExtra(body),
+                              userId: body.userId,
+                              password: body.password,
+                          } as SignupInput<TCreateExtra>)
+                        : (body as unknown as SignupInput<TCreateExtra>);
 
-            const created = await deps.authService.signup(signupInput);
-            sendSerializedSuccess(res, serializeUser(created), { statusCode: 201 }, serializer);
-        } catch (error) {
-            next(error);
-        }
-    });
+                    const created = await deps.authService.signup(signupInput);
+                    sendSerializedSuccess(res, serializeUser(created), { statusCode: 201 }, serializer);
+                } catch (error) {
+                    next(error);
+                }
+            },
+        ),
+    );
 
-    router.post("/login", validateRequest({ body: loginBodySchema }), async (req, res, next) => {
-        try {
-            const body = (getValidated<LoginBody>(req)?.body ?? req.body) as LoginBody;
-            const result = await deps.authService.login(body, extractSessionMetadata(req));
-            const payload = formatSessionResponse(result, res, deps.refreshToken, serializeUser);
-            sendSerializedSuccess(res, payload, { statusCode: 200 }, serializer);
-        } catch (error) {
-            next(error);
-        }
-    });
+    router.post(
+        "/login",
+        ...withOptionalMiddleware(
+            options?.rateLimiters?.login,
+            validateRequest({ body: loginBodySchema }),
+            async (req, res, next) => {
+                try {
+                    const body = (getValidated<LoginBody>(req)?.body ?? req.body) as LoginBody;
+                    const result = await deps.authService.login(body, extractSessionMetadata(req));
+                    const payload = formatSessionResponse(result, res, deps.refreshToken, serializeUser);
+                    sendSerializedSuccess(res, payload, { statusCode: 200 }, serializer);
+                } catch (error) {
+                    next(error);
+                }
+            },
+        ),
+    );
 
-    router.post("/refresh", validateRequest({ body: RefreshBodySchema.optional() }), async (req, res, next) => {
-        try {
-            const rawRefreshToken = readRefreshTokenFromRequest(req, deps.refreshToken);
-            if (!rawRefreshToken) {
-                throw new AppError(401, ErrorCode.AUTH_TOKEN_MISSING, "Refresh token is required");
-            }
-            const result = await deps.authService.refresh(rawRefreshToken, extractSessionMetadata(req));
-            const payload = formatSessionResponse(result, res, deps.refreshToken, serializeUser);
-            sendSerializedSuccess(res, payload, { statusCode: 200 }, serializer);
-        } catch (error) {
-            if (
-                deps.refreshToken.transport === "cookie" &&
-                error instanceof AppError &&
-                error.statusCode === 401 &&
-                error.code !== ErrorCode.AUTH_TOKEN_MISSING
-            ) {
-                clearRefreshTokenCookie(res, deps.refreshToken);
-            }
-            next(error);
-        }
-    });
+    router.post(
+        "/refresh",
+        ...withOptionalMiddleware(
+            options?.rateLimiters?.refresh,
+            validateRequest({ body: RefreshBodySchema.optional() }),
+            async (req, res, next) => {
+                try {
+                    const rawRefreshToken = readRefreshTokenFromRequest(req, deps.refreshToken);
+                    if (!rawRefreshToken) {
+                        throw new AppError(401, ErrorCode.AUTH_TOKEN_MISSING, "Refresh token is required");
+                    }
+                    const result = await deps.authService.refresh(rawRefreshToken, extractSessionMetadata(req));
+                    const payload = formatSessionResponse(result, res, deps.refreshToken, serializeUser);
+                    sendSerializedSuccess(res, payload, { statusCode: 200 }, serializer);
+                } catch (error) {
+                    if (
+                        deps.refreshToken.transport === "cookie" &&
+                        error instanceof AppError &&
+                        error.statusCode === 401 &&
+                        error.code !== ErrorCode.AUTH_TOKEN_MISSING
+                    ) {
+                        clearRefreshTokenCookie(res, deps.refreshToken);
+                    }
+                    next(error);
+                }
+            },
+        ),
+    );
 
     router.post("/logout", validateRequest({ body: LogoutBodySchema.optional() }), async (req, res, next) => {
         try {

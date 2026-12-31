@@ -9,9 +9,12 @@ import {
     RolesService,
     UsersService,
     computePermissionsChecksum,
+    createInMemoryLoginAttemptLimiter,
+    createInMemoryRbacCache,
     hashPassword,
     verifyAccessToken,
     verifyPassword,
+    type AuthAuditEvent,
     type CoreUser,
     type JwtConfig,
     type PublicCoreUser,
@@ -355,6 +358,131 @@ describe("Core Domain Services", () => {
                 code: ErrorCode.AUTH_USER_INACTIVE,
             });
         });
+
+        it("supports signupPolicy AUTO_ACTIVE with default role assignment and rejects if default role is missing", async () => {
+            const repos = createInMemoryRepositories();
+            await seedSnapshot(repos.permissionSnapshots);
+            const rbac = new RbacEngine({
+                permissionSnapshots: repos.permissionSnapshots,
+                roles: repos.roles,
+            });
+            const authService = new AuthService({
+                jwt: TEST_JWT,
+                refreshToken: { ttlDays: 7 },
+                users: repos.users,
+                roles: repos.roles,
+                refreshTokenStore: repos.refreshTokenStore,
+                rbac,
+                signupPolicy: "AUTO_ACTIVE",
+            });
+
+            // Missing default USER role -> 404 ROLE_NOT_FOUND
+            await expect(authService.signup({ userId: "no-role", password: "Password123!" })).rejects.toMatchObject({
+                statusCode: 404,
+                code: ErrorCode.ROLE_NOT_FOUND,
+            });
+
+            const defaultRole = await repos.roles.create({
+                code: "USER",
+                name: "User",
+                description: "Default user role",
+                permissionKeys: ["users:read"],
+                isSystem: true,
+            });
+
+            const created = await authService.signup({ userId: "auto-alice", password: "Password123!" });
+            expect(created.status).toBe("ACTIVE");
+            expect(created.roleIds).toEqual([defaultRole.id]);
+            expect(created.approvedAt).toBeInstanceOf(Date);
+
+            // Can log in immediately without approval
+            const session = await authService.login({ userId: "auto-alice", password: "Password123!" }, DEFAULT_META);
+            expect(session.roles).toEqual(["USER"]);
+            expect(session.permissions).toEqual(["users:read"]);
+        });
+
+        it("enforces loginAttemptLimiter (429 + retryAfterSeconds) and emits best-effort audit events", async () => {
+            const repos = createInMemoryRepositories();
+            await seedSnapshot(repos.permissionSnapshots);
+            const rbac = new RbacEngine({
+                permissionSnapshots: repos.permissionSnapshots,
+                roles: repos.roles,
+            });
+
+            let nowMs = 10_000;
+            const limiter = createInMemoryLoginAttemptLimiter({
+                maxAttempts: 2,
+                windowMs: 60_000,
+                lockDurationMs: 45_000,
+                now: () => nowMs,
+            });
+
+            const events: AuthAuditEvent[] = [];
+            const authService = new AuthService({
+                jwt: TEST_JWT,
+                refreshToken: { ttlDays: 7 },
+                users: repos.users,
+                refreshTokenStore: repos.refreshTokenStore,
+                rbac,
+                loginAttemptLimiter: limiter,
+                onAuditEvent: (event) => {
+                    events.push(event);
+                    if (event.type === "auth.signup") {
+                        throw new Error("audit listener boom");
+                    }
+                },
+            });
+
+            // Signup still succeeds even when audit listener throws
+            const signedUp = await authService.signup({ userId: "dave", password: "Password123!" });
+            await repos.users.approve(signedUp.id, {
+                approvedBy: "admin",
+                approvedAt: new Date(),
+                roleIds: [],
+            });
+
+            // 2 failed password attempts trigger lock
+            await expect(
+                authService.login({ userId: "dave", password: "WrongPassword1!" }, DEFAULT_META),
+            ).rejects.toMatchObject({ statusCode: 401, code: ErrorCode.AUTH_INVALID_CREDENTIALS });
+
+            await expect(
+                authService.login({ userId: "DAVE", password: "WrongPassword2!" }, DEFAULT_META),
+            ).rejects.toMatchObject({ statusCode: 401, code: ErrorCode.AUTH_INVALID_CREDENTIALS });
+
+            // 3rd attempt blocked with 429 and retryAfterSeconds even with correct password
+            await expect(
+                authService.login({ userId: "dave", password: "Password123!" }, DEFAULT_META),
+            ).rejects.toMatchObject({
+                statusCode: 429,
+                code: ErrorCode.AUTH_UNAUTHORIZED,
+                details: { retryAfterSeconds: 45 },
+            });
+
+            // After lock expires, login succeeds and resets failure count
+            nowMs += 45_000;
+            const session = await authService.login({ userId: "dave", password: "Password123!" }, DEFAULT_META);
+            const rotated = await authService.refresh(session.refreshToken, DEFAULT_META);
+            await expect(authService.refresh(session.refreshToken, DEFAULT_META)).rejects.toMatchObject({
+                statusCode: 401,
+                code: ErrorCode.AUTH_TOKEN_REUSE_DETECTED,
+            });
+
+            const s2 = await authService.login({ userId: "dave", password: "Password123!" }, DEFAULT_META);
+            await authService.logout(s2.refreshToken);
+            await authService.logoutAll(signedUp.id);
+
+            const types = events.map((e) => e.type);
+            expect(types).toContain("auth.signup");
+            expect(types).toContain("auth.login.failed");
+            expect(types).toContain("auth.login.locked");
+            expect(types).toContain("auth.login.succeeded");
+            expect(types).toContain("auth.refresh.succeeded");
+            expect(types).toContain("auth.refresh.reuse_detected");
+            expect(types).toContain("auth.logout");
+            expect(types).toContain("auth.logout_all");
+            expect(rotated.refreshToken).not.toBe(session.refreshToken);
+        });
     });
 
     describe("UsersService", () => {
@@ -543,10 +671,12 @@ describe("Core Domain Services", () => {
 
             await expect(usersService.listUsers({ page: 1, limit: 10, includeDeleted: false })).rejects.toMatchObject({
                 statusCode: 501,
+                code: ErrorCode.NOT_IMPLEMENTED,
             });
 
             await expect(usersService.updateUserProfile("u1", {})).rejects.toMatchObject({
                 statusCode: 501,
+                code: ErrorCode.NOT_IMPLEMENTED,
             });
 
             const pending = await repos.users.create({
@@ -569,6 +699,90 @@ describe("Core Domain Services", () => {
                 statusCode: 409,
                 code: ErrorCode.USER_INVALID_STATUS_TRANSITION,
             });
+        });
+
+        it("handles concurrent approve/reject race atomically with 409 USER_INVALID_STATUS_TRANSITION and emits user audit events", async () => {
+            const repos = createInMemoryRepositories();
+            await seedSnapshot(repos.permissionSnapshots);
+            const userRole = await repos.roles.create({
+                code: "USER",
+                name: "User",
+                description: "Default",
+                permissionKeys: ["users:read"],
+                isSystem: true,
+            });
+            const extraRole = await repos.roles.create({
+                code: "EDITOR",
+                name: "Editor",
+                description: "Editor",
+                permissionKeys: ["users:read"],
+            });
+            const rbac = new RbacEngine({
+                permissionSnapshots: repos.permissionSnapshots,
+                roles: repos.roles,
+            });
+
+            const events: AuthAuditEvent[] = [];
+            const usersService = new UsersService({
+                users: repos.users,
+                roles: repos.roles,
+                refreshTokenStore: repos.refreshTokenStore,
+                rbac,
+                onAuditEvent: async (event) => {
+                    events.push(event);
+                    if (event.type === "user.approved") {
+                        throw new Error("async audit failure");
+                    }
+                },
+            });
+
+            const racer = await repos.users.create({
+                userId: "racer",
+                passwordHash: await hashPassword("Pass1234!"),
+                status: "PENDING",
+                roleIds: [],
+            });
+
+            // Simultaneous APPROVE and REJECT on the same PENDING user
+            const raceResults = await Promise.allSettled([
+                usersService.approveOrRejectUser("admin-1", racer.id, { decision: "APPROVE" }),
+                usersService.approveOrRejectUser("admin-2", racer.id, { decision: "REJECT", reason: "race" }),
+            ]);
+            const fulfilled = raceResults.filter((r) => r.status === "fulfilled");
+            const rejected = raceResults.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+            expect(fulfilled).toHaveLength(1);
+            expect(rejected).toHaveLength(1);
+            expect(rejected[0].reason).toMatchObject({
+                statusCode: 409,
+                code: ErrorCode.USER_INVALID_STATUS_TRANSITION,
+            });
+
+            // Ensure other user audit events fire
+            const target = await repos.users.create({
+                userId: "audit-target",
+                passwordHash: await hashPassword("Pass1234!"),
+                status: "PENDING",
+                roleIds: [],
+            });
+            await usersService.approveOrRejectUser("admin-1", target.id, { decision: "REJECT", reason: "nope" });
+            await usersService.approveOrRejectUser("admin-1", target.id, {
+                decision: "APPROVE",
+                roleIds: [userRole.id],
+            });
+            await usersService.changeMyPassword(target.id, "Pass1234!", "NewPass1234!");
+            await usersService.updateUserProfile(target.id, {});
+            await usersService.assignRoles("admin-1", target.id, [extraRole.id]);
+            await usersService.revokeRole("admin-1", target.id, extraRole.id);
+            await usersService.softDeleteUser("admin-1", target.id);
+
+            const types = events.map((e) => e.type);
+            expect(types).toContain("user.rejected");
+            expect(types).toContain("user.approved");
+            expect(types).toContain("user.password.changed");
+            expect(types).toContain("user.profile.updated");
+            expect(types).toContain("user.roles.assigned");
+            expect(types).toContain("user.role.revoked");
+            expect(types).toContain("user.soft_deleted");
         });
     });
 
@@ -704,9 +918,57 @@ describe("Core Domain Services", () => {
             });
             expect(withDeleted.total).toBe(2);
         });
+
+        it("emits best-effort audit events for role create, update, and softDelete", async () => {
+            const repos = createInMemoryRepositories();
+            await seedSnapshot(repos.permissionSnapshots);
+            const events: AuthAuditEvent[] = [];
+            const rolesService = new RolesService({
+                roles: repos.roles,
+                users: repos.users,
+                permissionSnapshots: repos.permissionSnapshots,
+                onAuditEvent: (event) => {
+                    events.push(event);
+                    throw new Error("role audit failure");
+                },
+            });
+
+            const created = await rolesService.createRole({
+                code: "AUDITED",
+                name: "Audited",
+                description: "",
+                permissionKeys: ["users:read"],
+            });
+            await rolesService.updateRole(created.id, { name: "Audited v2" });
+            await rolesService.softDeleteRole("admin-1", created.id, false);
+
+            expect(events.map((e) => e.type)).toEqual(["role.created", "role.updated", "role.soft_deleted"]);
+        });
     });
 
     describe("PermissionsService", () => {
+        it("reads latest snapshot through RbacEngine cache when rbac dependency is provided", async () => {
+            const repos = createInMemoryRepositories();
+            await seedSnapshot(repos.permissionSnapshots);
+
+            const cache = createInMemoryRbacCache({ ttlMs: 60_000 });
+            const findLatestSpy = vi.spyOn(repos.permissionSnapshots, "findLatest");
+            const rbac = new RbacEngine({
+                permissionSnapshots: repos.permissionSnapshots,
+                roles: repos.roles,
+                cache,
+            });
+            const permissionsService = new PermissionsService({
+                permissionSnapshots: repos.permissionSnapshots,
+                rbac,
+            });
+
+            const first = await permissionsService.getLatestSnapshot();
+            const second = await permissionsService.getLatestSnapshot();
+            expect(first.version).toBe(1);
+            expect(second.version).toBe(1);
+            expect(findLatestSpy).toHaveBeenCalledTimes(1);
+        });
         it("returns latest snapshot or 404 when empty, and lists snapshots in descending version order", async () => {
             const repos = createInMemoryRepositories();
             const permissionsService = new PermissionsService({

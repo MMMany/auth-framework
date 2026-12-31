@@ -5,8 +5,8 @@ dist-reference-app/
 .env.local
 CLAUDE.local.md
 .claude/settings.local.json
-seeds/*.json
-!seeds/*.example.json
+examples/reference-app/seeds/*.json
+!examples/reference-app/seeds/users.example.json
 coverage/
 docs/api/
 docs/reference/

@@ -15,23 +15,23 @@ const REFERENCE_DIR = path.join(DOCS_DIR, "reference");
 const SUBPATH_DESCRIPTIONS: Readonly<Record<string, { mongooseRequired: string; role: string }>> = {
     ".": {
         mongooseRequired: "아니오",
-        role: "`createAuthKit`, `AppError`, `ErrorCode`, 핵심 Express/Core 타입 편의 진입점",
+        role: "`createQuickstartAuthKit`, `createAuthKit`, `createInMemoryRbacCache`, `createInMemoryLoginAttemptLimiter`, `AppError`, `ErrorCode` 등 핵심 편의 진입점",
     },
     "./core": {
         mongooseRequired: "아니오",
-        role: "프레임워크·DB 비종속 도메인 서비스, 포트 5종, RBAC 엔진, 보안 유틸, 순수 Zod 스키마",
+        role: "프레임워크·DB 비종속 도메인 서비스, 포트 5종, `RbacEngine`, 멀티키/비대칭 JWT, `InMemoryRbacCacheAdapter`, `InMemoryLoginAttemptLimiter`, `AuthAuditEvent`, 순수 Zod 스키마",
     },
     "./mongoose": {
         mongooseRequired: "예",
-        role: "`Connection`·컬렉션 DI 기반 Mongoose 9 모델·리포지토리·리프레시/비번초기화 토큰 스토어",
+        role: "`Connection`·컬렉션 DI 기반 순수 `CoreUser` 스키마·선언적 `MongooseUserExtension`(`createMongooseUserRepository`), `createMongooseErrorMapper`, 모델·토큰 스토어",
     },
     "./express": {
         mongooseRequired: "아니오",
-        role: "`createAuthKit`, `WeakMap` 컨텍스트, 미들웨어, 분리된 라우터 6종, 직렬화기·에러 핸들러",
+        role: "`createQuickstartAuthKit`, `createAuthKit`, 통합 `createRouter()`, 분리된 라우터 6종, `WeakMap` 컨텍스트, 미들웨어, 직렬화기·확장형 `createErrorHandler`",
     },
     "./password-reset": {
         mongooseRequired: "아니오",
-        role: "선택형 `PasswordResetService`, `createPasswordResetRouter`, 메일 어댑터(`Console`/`HttpApi`)",
+        role: "선택형 `PasswordResetService`, `createPasswordResetRouter`(`ResponseSerializer`·쿠키 자동 정리 통합), 메일 어댑터(`Console`/`HttpApi`)",
     },
     "./password-reset/mongoose": {
         mongooseRequired: "예",
@@ -39,7 +39,7 @@ const SUBPATH_DESCRIPTIONS: Readonly<Record<string, { mongooseRequired: string; 
     },
     "./cli": {
         mongooseRequired: "아니오",
-        role: "호스트 시딩·마이그레이션 스크립트용 `initPermissionSnapshot`, `appendPermissionSnapshot`, `seedRoles`, `seedUsers`",
+        role: "호스트 운영 스크립트용 `bootstrapAuth`, `runAuthCli`, `initPermissionSnapshot`, `appendPermissionSnapshot`, `seedRoles`, `seedUsers`",
     },
     "./testing": {
         mongooseRequired: "아니오",
@@ -47,82 +47,87 @@ const SUBPATH_DESCRIPTIONS: Readonly<Record<string, { mongooseRequired: string; 
     },
 };
 
+const CAT_GENERAL_HTTP = "General & HTTP";
+const CAT_AUTH_SESSION = "Auth & Session";
+const CAT_PASSWORD_MAIL = "Password & Mail";
+
 const ERROR_CODE_METADATA: Readonly<Record<ErrorCode, { category: string; status: string; description: string }>> = {
     VALIDATION_ERROR: {
-        category: "General & HTTP",
+        category: CAT_GENERAL_HTTP,
         status: "400 / 413",
         description: "요청 본문·쿼리·파라미터 Zod 검증 실패 또는 페이로드 크기 초과",
     },
     INVALID_ID: {
-        category: "General & HTTP",
+        category: CAT_GENERAL_HTTP,
         status: "400",
         description: "잘못된 식별자 형식(예: 유효하지 않은 ObjectId)",
     },
-    NOT_FOUND: { category: "General & HTTP", status: "404", description: "요청한 라우트 또는 리소스를 찾을 수 없음" },
-    CONFLICT: { category: "General & HTTP", status: "409", description: "중복 키 또는 리소스 상태 충돌" },
+    NOT_FOUND: { category: CAT_GENERAL_HTTP, status: "404", description: "요청한 라우트 또는 리소스를 찾을 수 없음" },
+    CONFLICT: { category: CAT_GENERAL_HTTP, status: "409", description: "중복 키 또는 리소스 상태 충돌" },
     INTERNAL_SERVER_ERROR: {
-        category: "General & HTTP",
+        category: CAT_GENERAL_HTTP,
         status: "500",
         description: "예기치 않은 서버 내부 오류 또는 필수 설정 누락",
     },
     FEATURE_DISABLED: {
-        category: "General & HTTP",
+        category: CAT_GENERAL_HTTP,
         status: "403",
         description: "비활성화된 선택 기능(예: 이메일 비밀번호 초기화) 호출",
     },
-    AUTH_UNAUTHORIZED: { category: "Auth & Session", status: "401", description: "인증 헤더 또는 인증 컨텍스트 누락" },
+    NOT_IMPLEMENTED: {
+        category: CAT_GENERAL_HTTP,
+        status: "501",
+        description: "선택적 Repository 메소드(예: `list`, `updateProfile`) 미구현",
+    },
+    AUTH_UNAUTHORIZED: {
+        category: CAT_AUTH_SESSION,
+        status: "401 / 429",
+        description: "인증 헤더·컨텍스트 누락 또는 로그인 시도 횟수 제한 초과",
+    },
     AUTH_INVALID_CREDENTIALS: {
-        category: "Auth & Session",
+        category: CAT_AUTH_SESSION,
         status: "401",
         description: "아이디 또는 비밀번호 불일치(타이밍 균일화 적용)",
     },
     AUTH_ACCOUNT_NOT_ACTIVE: {
-        category: "Auth & Session",
+        category: CAT_AUTH_SESSION,
         status: "403",
         description: "`PENDING` 또는 `REJECTED` 등 비활성 상태 계정의 로그인 시도",
     },
-    AUTH_ACCOUNT_REJECTED: { category: "Auth & Session", status: "403", description: "가입 거절된 계정" },
     AUTH_TOKEN_MISSING: {
-        category: "Auth & Session",
+        category: CAT_AUTH_SESSION,
         status: "401",
         description: "Refresh Token 누락(쿠키 모드에서는 기존 쿠키를 삭제하지 않음)",
     },
     AUTH_TOKEN_INVALID: {
-        category: "Auth & Session",
+        category: CAT_AUTH_SESSION,
         status: "401",
-        description: "서명·형식·주체가 유효하지 않은 Access/Refresh 토큰",
+        description: "서명·알고리즘·`kid`·`iss`/`aud`·주체가 유효하지 않은 Access/Refresh 토큰",
     },
-    AUTH_TOKEN_EXPIRED: { category: "Auth & Session", status: "401", description: "만료된 Access/Refresh 토큰" },
+    AUTH_TOKEN_EXPIRED: { category: CAT_AUTH_SESSION, status: "401", description: "만료된 Access/Refresh 토큰" },
     AUTH_TOKEN_REVOKED: {
-        category: "Auth & Session",
+        category: CAT_AUTH_SESSION,
         status: "401",
         description: "`tokenVersion` 불일치로 즉시 무효화된 Access 토큰",
     },
     AUTH_TOKEN_REUSE_DETECTED: {
-        category: "Auth & Session",
+        category: CAT_AUTH_SESSION,
         status: "401",
         description: "폐기·회전된 Refresh 토큰 재사용 또는 동시 회전 경합 감지(동일 `familyId` 전체 폐기)",
     },
-    AUTH_REFRESH_TOKEN_INVALID: {
-        category: "Auth & Session",
-        status: "401",
-        description: "유효하지 않은 Refresh 토큰",
-    },
-    AUTH_REFRESH_TOKEN_EXPIRED: { category: "Auth & Session", status: "401", description: "만료된 Refresh 토큰" },
     AUTH_USER_INACTIVE: {
-        category: "Auth & Session",
+        category: CAT_AUTH_SESSION,
         status: "401",
         description: "삭제되었거나 비활성화된 사용자의 토큰 사용",
     },
-    AUTH_FORBIDDEN: { category: "Auth & Session", status: "403", description: "인증은 되었으나 요구 단위 권한 부족" },
-    PASSWORD_CURRENT_INVALID: { category: "Password & Mail", status: "401", description: "현재 비밀번호 불일치" },
+    AUTH_FORBIDDEN: { category: CAT_AUTH_SESSION, status: "403", description: "인증은 되었으나 요구 단위 권한 부족" },
     PASSWORD_RESET_TOKEN_INVALID: {
-        category: "Password & Mail",
+        category: CAT_PASSWORD_MAIL,
         status: "400",
         description: "유효하지 않거나 만료·기사용된 비밀번호 초기화 토큰",
     },
     MAIL_DELIVERY_FAILED: {
-        category: "Password & Mail",
+        category: CAT_PASSWORD_MAIL,
         status: "502",
         description: "외부 Mail HTTP API 호출 실패 또는 타임아웃",
     },
@@ -135,7 +140,7 @@ const ERROR_CODE_METADATA: Readonly<Record<ErrorCode, { category: string; status
     USER_INVALID_STATUS_TRANSITION: {
         category: "Users",
         status: "409",
-        description: "허용되지 않는 사용자 상태 전이(예: 이미 `ACTIVE`인 계정 재승인)",
+        description: "허용되지 않는 사용자 상태 전이 또는 동시 승인/거절 경합(예: 이미 `ACTIVE`인 계정 재승인)",
     },
     USER_SELF_ACTION_FORBIDDEN: {
         category: "Users",
@@ -148,7 +153,6 @@ const ERROR_CODE_METADATA: Readonly<Record<ErrorCode, { category: string; status
         description: "관리자의 본인 `SUPER_ADMIN` 역할 회수 차단",
     },
     ROLE_NOT_FOUND: { category: "Roles", status: "404", description: "대상 역할을 찾을 수 없음" },
-    ROLE_ALREADY_EXISTS: { category: "Roles", status: "409", description: "이미 존재하는 역할 코드" },
     ROLE_SYSTEM_PROTECTED: {
         category: "Roles",
         status: "403",

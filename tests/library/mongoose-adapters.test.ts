@@ -1,25 +1,120 @@
-import mongoose, { Types, type Connection } from "mongoose";
+import mongoose, { Types, type Connection, type Model } from "mongoose";
 import { MongoMemoryServer } from "mongodb-memory-server";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppError, ErrorCode } from "../../src/core/errors/app-error.js";
+import type { CoreUser } from "../../src/core/ports/user.repository.js";
 import { createMongoosePasswordResetTokenStore } from "../../src/password-reset/mongoose.js";
 import {
-    createDefaultMongooseUserRepository,
+    createCoreUserSchema,
+    createMongooseErrorMapper,
     createMongooseModels,
     createMongooseRepositories,
+    createMongooseUserRepository,
     MongoosePermissionSnapshotRepository,
     MongooseRefreshTokenStore,
     MongooseRoleRepository,
-    type DefaultUser,
+    type CoreUserDoc,
     type MongooseRepositories,
+    type MongooseUserExtension,
+    type RefreshTokenDoc,
 } from "../../src/mongoose/index.js";
+
+interface EmployeeUser extends CoreUser {
+    department: string;
+    employeeNo: string;
+}
+
+interface EmployeeUserDoc extends CoreUserDoc {
+    department: string;
+    employeeNo: string;
+}
+
+interface EmployeeCreateExtra {
+    department: string;
+    employeeNo: string;
+}
+
+interface EmployeeUpdateExtra {
+    department?: string;
+    employeeNo?: string;
+}
+
+interface EmployeeListFilter {
+    department?: string;
+    employeeNo?: string;
+}
+
+const employeeUserExtension: MongooseUserExtension<
+    EmployeeUser,
+    EmployeeCreateExtra,
+    EmployeeUpdateExtra,
+    EmployeeListFilter,
+    EmployeeUserDoc
+> = {
+    extraFields: {
+        department: {
+            type: String,
+            required: true,
+            trim: true,
+            minlength: 1,
+            maxlength: 100,
+        },
+        employeeNo: {
+            type: String,
+            required: true,
+            trim: true,
+            minlength: 1,
+            maxlength: 64,
+        },
+    },
+    configureSchema: (schema) => {
+        schema.index({ department: 1, employeeNo: 1 });
+    },
+    toDomainExtra: (doc) => ({
+        department: doc.department,
+        employeeNo: doc.employeeNo,
+    }),
+    toCreateDocExtra: (input) => ({
+        department: input.department,
+        employeeNo: input.employeeNo,
+    }),
+    toUpdateFields: (input) => {
+        const fields: Record<string, unknown> = {};
+        if (input.department !== undefined) {
+            fields.department = input.department;
+        }
+        if (input.employeeNo !== undefined) {
+            fields.employeeNo = input.employeeNo;
+        }
+        return fields;
+    },
+    buildListFilter: (query, baseFilter) => {
+        const next: Record<string, unknown> = { ...baseFilter };
+        if (query.department !== undefined) {
+            next.department = query.department;
+        }
+        if (query.employeeNo !== undefined) {
+            next.employeeNo = query.employeeNo;
+        }
+        return next;
+    },
+    searchFields: ["userId", "department", "employeeNo"],
+};
 
 describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
     let mongoServer: MongoMemoryServer;
     let connA: Connection;
     let connB: Connection;
+    let connCustom: Connection;
     let reposA: MongooseRepositories;
     let reposB: MongooseRepositories;
+    let reposCustom: MongooseRepositories<
+        EmployeeUser,
+        EmployeeCreateExtra,
+        EmployeeUpdateExtra,
+        EmployeeListFilter,
+        EmployeeUserDoc
+    >;
     let initialGlobalModelNames: string[];
 
     beforeAll(async () => {
@@ -29,6 +124,7 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
 
         connA = await mongoose.createConnection(baseUri, { dbName: "auth_svc_a" }).asPromise();
         connB = await mongoose.createConnection(baseUri, { dbName: "auth_svc_b" }).asPromise();
+        connCustom = await mongoose.createConnection(baseUri, { dbName: "auth_svc_custom" }).asPromise();
 
         reposA = createMongooseRepositories({
             connection: connA,
@@ -41,6 +137,13 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
             collectionPrefix: "tenant_",
         });
 
+        reposCustom = createMongooseRepositories({
+            connection: connCustom,
+            collectionPrefix: "emp_",
+            modelPrefix: "Emp",
+            userExtension: employeeUserExtension,
+        });
+
         await Promise.all([
             reposA.models.UserModel.syncIndexes(),
             reposA.models.RoleModel.syncIndexes(),
@@ -50,6 +153,10 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
             reposB.models.RoleModel.syncIndexes(),
             reposB.models.PermissionSnapshotModel.syncIndexes(),
             reposB.models.RefreshTokenModel.syncIndexes(),
+            reposCustom.models.UserModel.syncIndexes(),
+            reposCustom.models.RoleModel.syncIndexes(),
+            reposCustom.models.PermissionSnapshotModel.syncIndexes(),
+            reposCustom.models.RefreshTokenModel.syncIndexes(),
         ]);
     });
 
@@ -57,11 +164,12 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
         await Promise.all([
             ...Object.values(connA.collections).map((collection) => collection.deleteMany({})),
             ...Object.values(connB.collections).map((collection) => collection.deleteMany({})),
+            ...Object.values(connCustom.collections).map((collection) => collection.deleteMany({})),
         ]);
     });
 
     afterAll(async () => {
-        await Promise.all([connA.close(), connB.close()]);
+        await Promise.all([connA.close(), connB.close(), connCustom.close()]);
         await mongoServer.stop();
     });
 
@@ -99,8 +207,6 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
             passwordHash: "hash-pop",
             status: "ACTIVE",
             roleIds: [createdRole.id],
-            org: "OrgA",
-            partname: "PartA",
         });
         const populatedUser = await reposA.models.UserModel.findById(createdUser.id)
             .populate<{ roleIds: Array<{ code: string }> }>("roleIds")
@@ -125,8 +231,6 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
             passwordHash: "hash-a",
             status: "ACTIVE",
             roleIds: [],
-            org: "OrgA",
-            partname: "PartA",
         });
 
         expect(await reposA.users.existsByUserId("isolated.user")).toBe(true);
@@ -137,8 +241,10 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
         expect(Object.keys(mongoose.models).sort()).toEqual(initialGlobalModelNames);
     });
 
-    it("preserves all required indexes on Users, Roles, PermissionSnapshots, and RefreshTokens", async () => {
+    it("keeps CoreUser schema pure (no email/org/partname) and preserves all required core indexes", async () => {
         expect(reposA.models.UserModel.schema.path("email")).toBeUndefined();
+        expect(reposA.models.UserModel.schema.path("org")).toBeUndefined();
+        expect(reposA.models.UserModel.schema.path("partname")).toBeUndefined();
 
         const [userIndexes, roleIndexes, snapIndexes, rtIndexes] = await Promise.all([
             reposA.models.UserModel.collection.indexes(),
@@ -148,7 +254,6 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
         ]);
 
         expect(userIndexes.find((i) => i.key?.userId === 1 && i.unique === true)).toBeDefined();
-        expect(userIndexes.find((i) => i.key?.org === 1 && i.key?.partname === 1)).toBeDefined();
         expect(userIndexes.find((i) => i.key?.status === 1 && i.key?.deletedAt === 1)).toBeDefined();
         expect(userIndexes.find((i) => i.key?.roleIds === 1 && i.key?.deletedAt === 1)).toBeDefined();
 
@@ -165,8 +270,8 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
         expect(rtIndexes.find((i) => i.key?.expiresAt === 1 && i.expireAfterSeconds === 0)).toBeDefined();
     });
 
-    it("DefaultMongooseUserRepository supports lifecycle, permanent userId reservation, atomic tokenVersion bump, list/search, updateProfile, and graceful invalid ObjectId", async () => {
-        const userRepo = createDefaultMongooseUserRepository(reposA.models.UserModel);
+    it("MongooseUserRepository supports pure CoreUser CRUD, list/search, permanent userId reservation, and invalid ObjectId safety", async () => {
+        const userRepo = createMongooseUserRepository(reposA.models.UserModel);
         const adminId = new Types.ObjectId().toString();
         const roleA = await reposA.roles.create({
             code: "role_a",
@@ -181,20 +286,18 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
             permissionKeys: ["users:update"],
         });
 
-        const created: DefaultUser = await userRepo.create({
+        const created: CoreUser = await userRepo.create({
             userId: "  Alice.Dev  ",
             passwordHash: "hash-1",
             status: "PENDING",
             roleIds: [],
-            org: "Platform+Core(1)",
-            partname: "Backend",
         });
 
         expect(created.userId).toBe("alice.dev");
-        expect(created.org).toBe("Platform+Core(1)");
-        expect(created.partname).toBe("Backend");
         expect(created.tokenVersion).toBe(0);
         expect(created.status).toBe("PENDING");
+        expect("org" in created).toBe(false);
+        expect("partname" in created).toBe(false);
 
         // Approve & role operations
         const approved = await userRepo.approve(created.id, {
@@ -219,13 +322,9 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
         const afterInvalidRemove = await userRepo.removeRole(created.id, "not-an-object-id");
         expect(afterInvalidRemove?.roleIds).toEqual([roleB.id]);
 
-        // Update profile
-        const updatedProfile = await userRepo.updateProfile(created.id, {
-            org: "Platform+Core(2)",
-            partname: "Infra",
-        });
-        expect(updatedProfile?.org).toBe("Platform+Core(2)");
-        expect(updatedProfile?.partname).toBe("Infra");
+        // Empty updateProfile on pure CoreUser returns active user without error
+        const untouchedProfile = await userRepo.updateProfile(created.id, {});
+        expect(untouchedProfile?.id).toBe(created.id);
 
         // Atomic password update + tokenVersion increment
         const afterPwChange = await userRepo.updatePasswordAndIncrementTokenVersion(created.id, "hash-2", {
@@ -238,14 +337,12 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
         expect(await userRepo.incrementTokenVersion(created.id)).toBe(true);
         expect((await userRepo.findById(created.id))?.tokenVersion).toBe(2);
 
-        // Create a second user (PENDING) to verify requireActive, reject, and list filtering/search
+        // Create a second user (PENDING) to verify requireActive, reject, and default userId search
         const bob = await userRepo.create({
-            userId: "bob.ops",
+            userId: "bob.ops-01",
             passwordHash: "hash-bob",
             status: "PENDING",
             roleIds: [],
-            org: "Operations",
-            partname: "SRE",
         });
 
         expect(
@@ -262,26 +359,24 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
         expect(rejectedBob?.status).toBe("REJECTED");
         expect(rejectedBob?.rejectedReason).toBe("Missing approval form");
 
-        // Search with regex metacharacters must be safely escaped
+        // Search defaults to userId and escapes regex metacharacters safely
         const searchRes = await userRepo.list({
             page: 1,
             limit: 10,
             includeDeleted: false,
-            search: "Core(2)",
+            search: "alice.dev",
         });
         expect(searchRes.total).toBe(1);
         expect(searchRes.items[0].userId).toBe("alice.dev");
 
-        const orgFilterRes = await userRepo.list({
+        const statusFilterRes = await userRepo.list({
             page: 1,
             limit: 10,
             includeDeleted: false,
-            org: "Operations",
-            partname: "SRE",
             status: "REJECTED",
         });
-        expect(orgFilterRes.total).toBe(1);
-        expect(orgFilterRes.items[0].userId).toBe("bob.ops");
+        expect(statusFilterRes.total).toBe(1);
+        expect(statusFilterRes.items[0].userId).toBe("bob.ops-01");
 
         // Soft delete atomically bumps tokenVersion and permanently reserves userId
         const deletedAt = new Date();
@@ -304,8 +399,6 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
                 passwordHash: "hash-new",
                 status: "PENDING",
                 roleIds: [],
-                org: "NewOrg",
-                partname: "NewPart",
             }),
         ).rejects.toMatchObject({
             statusCode: 409,
@@ -324,10 +417,234 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
             expect(await userRepo.findActiveById(badId)).toBeNull();
             expect(await userRepo.incrementTokenVersion(badId)).toBe(false);
             expect(await userRepo.updatePasswordAndIncrementTokenVersion(badId, "x")).toBeNull();
-            expect(await userRepo.updateProfile(badId, { org: "X" })).toBeNull();
+            expect(await userRepo.updateProfile(badId, {})).toBeNull();
             expect(await userRepo.hasActiveUserWithRole(badId)).toBe(false);
             expect(await userRepo.softDelete(badId, { deletedBy: adminId, deletedAt: new Date() })).toBeNull();
         }
+    });
+
+    it("enforces atomic approve and reject transitions against stale statuses and concurrent races", async () => {
+        const userRepo = reposA.users;
+        const adminId = new Types.ObjectId().toString();
+        const role = await reposA.roles.create({
+            code: "USER",
+            name: "Standard User",
+            description: "",
+            permissionKeys: [],
+        });
+
+        const pendingUser = await userRepo.create({
+            userId: "race.candidate",
+            passwordHash: "hash-race",
+            status: "PENDING",
+            roleIds: [],
+        });
+
+        // Concurrent approve (with expectedStatus: "PENDING") and reject: only one can succeed
+        const [approveResult, rejectResult] = await Promise.all([
+            userRepo.approve(pendingUser.id, {
+                approvedBy: adminId,
+                approvedAt: new Date(),
+                roleIds: [role.id],
+                expectedStatus: "PENDING",
+            }),
+            userRepo.reject(pendingUser.id, {
+                approvedBy: adminId,
+                approvedAt: new Date(),
+                reason: "Concurrent reject",
+            }),
+        ]);
+
+        const succeededCount = [approveResult, rejectResult].filter((result) => result !== null).length;
+        expect(succeededCount).toBe(1);
+
+        // Fresh user: approve -> re-approve fails -> reject fails
+        const user2 = await userRepo.create({
+            userId: "state.active",
+            passwordHash: "hash-2",
+            status: "PENDING",
+            roleIds: [],
+        });
+
+        const approved = await userRepo.approve(user2.id, {
+            approvedBy: adminId,
+            approvedAt: new Date(),
+            roleIds: [role.id],
+        });
+        expect(approved?.status).toBe("ACTIVE");
+
+        // Re-approving an already ACTIVE user returns null (with or without expectedStatus)
+        expect(
+            await userRepo.approve(user2.id, {
+                approvedBy: adminId,
+                approvedAt: new Date(),
+                roleIds: [role.id],
+            }),
+        ).toBeNull();
+        expect(
+            await userRepo.approve(user2.id, {
+                approvedBy: adminId,
+                approvedAt: new Date(),
+                roleIds: [role.id],
+                expectedStatus: "ACTIVE",
+            }),
+        ).toBeNull();
+
+        // Rejecting an ACTIVE user returns null
+        expect(
+            await userRepo.reject(user2.id, {
+                approvedBy: adminId,
+                approvedAt: new Date(),
+                reason: "Too late",
+            }),
+        ).toBeNull();
+
+        // Fresh user: reject -> second reject fails -> approve with wrong expectedStatus fails -> re-approve succeeds
+        const user3 = await userRepo.create({
+            userId: "state.rejected",
+            passwordHash: "hash-3",
+            status: "PENDING",
+            roleIds: [],
+        });
+
+        const rejected = await userRepo.reject(user3.id, {
+            approvedBy: adminId,
+            approvedAt: new Date(),
+            reason: "Initial reject",
+        });
+        expect(rejected?.status).toBe("REJECTED");
+
+        // Rejecting an already REJECTED user returns null
+        expect(
+            await userRepo.reject(user3.id, {
+                approvedBy: adminId,
+                approvedAt: new Date(),
+                reason: "Double reject",
+            }),
+        ).toBeNull();
+
+        // Approving REJECTED user with expectedStatus: "PENDING" returns null
+        expect(
+            await userRepo.approve(user3.id, {
+                approvedBy: adminId,
+                approvedAt: new Date(),
+                roleIds: [role.id],
+                expectedStatus: "PENDING",
+            }),
+        ).toBeNull();
+
+        // Approving REJECTED user without expectedStatus (or with expectedStatus: "REJECTED") succeeds
+        const reApproved = await userRepo.approve(user3.id, {
+            approvedBy: adminId,
+            approvedAt: new Date(),
+            roleIds: [role.id],
+            expectedStatus: "REJECTED",
+        });
+        expect(reApproved?.status).toBe("ACTIVE");
+        expect(reApproved?.rejectedReason).toBeNull();
+    });
+
+    it("supports declarative custom user extension seam (extraFields, configureSchema, CRUD, list filter, searchFields, updateProfile)", async () => {
+        // Verify custom index from configureSchema was created alongside core indexes
+        const customIndexes = await reposCustom.models.UserModel.collection.indexes();
+        expect(customIndexes.find((i) => i.key?.department === 1 && i.key?.employeeNo === 1)).toBeDefined();
+        expect(customIndexes.find((i) => i.key?.userId === 1 && i.unique === true)).toBeDefined();
+
+        const emp1 = await reposCustom.users.create({
+            userId: "jane.eng",
+            passwordHash: "hash-jane",
+            status: "ACTIVE",
+            roleIds: [],
+            department: "Platform+Core(1)",
+            employeeNo: "EMP-1001",
+        });
+
+        expect(emp1.userId).toBe("jane.eng");
+        expect(emp1.department).toBe("Platform+Core(1)");
+        expect(emp1.employeeNo).toBe("EMP-1001");
+
+        const fetched = await reposCustom.users.findById(emp1.id);
+        expect(fetched?.department).toBe("Platform+Core(1)");
+        expect(fetched?.employeeNo).toBe("EMP-1001");
+
+        const emp2 = await reposCustom.users.create({
+            userId: "john.sec",
+            passwordHash: "hash-john",
+            status: "PENDING",
+            roleIds: [],
+            department: "Security",
+            employeeNo: "EMP-2002",
+        });
+
+        // Update custom profile fields
+        const updated = await reposCustom.users.updateProfile(emp1.id, {
+            department: "Platform+Core(2)",
+            employeeNo: "EMP-1009",
+        });
+        expect(updated?.department).toBe("Platform+Core(2)");
+        expect(updated?.employeeNo).toBe("EMP-1009");
+
+        // Search across searchFields with regex metacharacters safely escaped
+        const searchByDept = await reposCustom.users.list({
+            page: 1,
+            limit: 10,
+            includeDeleted: false,
+            search: "Core(2)",
+        });
+        expect(searchByDept.total).toBe(1);
+        expect(searchByDept.items[0].userId).toBe("jane.eng");
+
+        const searchByEmpNo = await reposCustom.users.list({
+            page: 1,
+            limit: 10,
+            includeDeleted: false,
+            search: "EMP-2002",
+        });
+        expect(searchByEmpNo.total).toBe(1);
+        expect(searchByEmpNo.items[0].id).toBe(emp2.id);
+
+        // Custom buildListFilter
+        const filteredByDept = await reposCustom.users.list({
+            page: 1,
+            limit: 10,
+            includeDeleted: false,
+            department: "Security",
+            employeeNo: "EMP-2002",
+            status: "PENDING",
+        });
+        expect(filteredByDept.total).toBe(1);
+        expect(filteredByDept.items[0].userId).toBe("john.sec");
+
+        // Also verify standalone createCoreUserSchema + createMongooseModels(userSchema) composition
+        const standaloneSchema = createCoreUserSchema<EmployeeUserDoc>({
+            collectionName: "manual_employees",
+            extraFields: employeeUserExtension.extraFields,
+            configureSchema: employeeUserExtension.configureSchema,
+        });
+        const manualModels = createMongooseModels({
+            connection: connCustom,
+            modelNames: { user: "ManualEmployee" },
+            collections: { users: "manual_employees" },
+            userSchema: standaloneSchema,
+        });
+        const manualRepo = createMongooseUserRepository<
+            EmployeeUser,
+            EmployeeCreateExtra,
+            EmployeeUpdateExtra,
+            EmployeeListFilter,
+            EmployeeUserDoc
+        >(manualModels.UserModel, employeeUserExtension);
+
+        const manualCreated = await manualRepo.create({
+            userId: "manual.emp",
+            passwordHash: "hash-manual",
+            status: "ACTIVE",
+            roleIds: [],
+            department: "QA",
+            employeeNo: "EMP-3003",
+        });
+        expect(manualCreated.department).toBe("QA");
+        expect(manualCreated.employeeNo).toBe("EMP-3003");
     });
 
     it("MongooseRoleRepository and MongoosePermissionSnapshotRepository enforce uniqueness, ordering, and invalid ObjectId safety", async () => {
@@ -353,7 +670,7 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
                 description: "",
                 permissionKeys: [],
             }),
-        ).rejects.toMatchObject({ statusCode: 409, code: ErrorCode.ROLE_ALREADY_EXISTS });
+        ).rejects.toMatchObject({ statusCode: 409, code: ErrorCode.CONFLICT });
 
         const updatedRole = await roleRepo.update(r1.id, {
             name: "Senior Editor",
@@ -526,6 +843,171 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
         expect((await store.findByTokenHash("hash-u2"))?.revokedAt).toBeInstanceOf(Date);
     });
 
+    it("MongooseRefreshTokenStore executes rotate inside a MongoDB session transaction when useTransaction is true", async () => {
+        const now = new Date();
+        const expiresAt = new Date(now.getTime() + 60_000);
+        const endSession = vi.fn(async () => undefined);
+        const withTransaction = vi.fn(async <T>(fn: () => Promise<T>) => fn());
+        const mockSession = { withTransaction, endSession };
+        const startSession = vi.fn(async () => mockSession);
+
+        const exec = vi.fn<() => Promise<RefreshTokenDoc | null>>();
+        const lean = vi.fn(() => ({ exec }));
+        const findOneAndUpdate = vi.fn(() => ({ lean }));
+        const create = vi.fn(async (docs: Array<Record<string, unknown>>) =>
+            docs.map((doc) => ({
+                ...doc,
+                createdAt: now,
+            })),
+        );
+
+        const mockModel = {
+            db: { startSession },
+            findOneAndUpdate,
+            create,
+        } as unknown as Model<RefreshTokenDoc>;
+
+        const txStore = new MongooseRefreshTokenStore(mockModel, { useTransaction: true });
+
+        // Success path: passes { session } to both findOneAndUpdate and create([payload], { session }) and ends session
+        exec.mockResolvedValueOnce({
+            tokenId: "rt-old",
+            userId: "user-1",
+            familyId: "fam-1",
+            tokenHash: "hash-old",
+            revokedAt: now,
+            replacedByTokenId: "rt-new",
+            userAgent: null,
+            ip: null,
+            expiresAt,
+            createdAt: now,
+        });
+
+        const rotated = await txStore.rotate("rt-old", {
+            tokenId: "rt-new",
+            userId: "user-1",
+            familyId: "fam-1",
+            tokenHash: "hash-new",
+            userAgent: "vitest",
+            ip: "127.0.0.1",
+            expiresAt,
+        });
+
+        expect(rotated.tokenId).toBe("rt-new");
+        expect(startSession).toHaveBeenCalledTimes(1);
+        expect(withTransaction).toHaveBeenCalledTimes(1);
+        expect(findOneAndUpdate).toHaveBeenCalledWith(
+            { tokenId: "rt-old", revokedAt: null },
+            expect.objectContaining({
+                $set: expect.objectContaining({ replacedByTokenId: "rt-new" }),
+            }),
+            { returnDocument: "after", session: mockSession },
+        );
+        expect(create).toHaveBeenCalledWith(
+            [
+                expect.objectContaining({
+                    tokenId: "rt-new",
+                    tokenHash: "hash-new",
+                }),
+            ],
+            { session: mockSession },
+        );
+        expect(endSession).toHaveBeenCalledTimes(1);
+
+        // Replay failure path: throws 401 AUTH_TOKEN_REUSE_DETECTED and still closes session in finally
+        exec.mockResolvedValueOnce(null);
+        await expect(
+            txStore.rotate("rt-old", {
+                tokenId: "rt-replay",
+                userId: "user-1",
+                familyId: "fam-1",
+                tokenHash: "hash-replay",
+                userAgent: null,
+                ip: null,
+                expiresAt,
+            }),
+        ).rejects.toMatchObject({
+            statusCode: 401,
+            code: ErrorCode.AUTH_TOKEN_REUSE_DETECTED,
+        });
+        expect(endSession).toHaveBeenCalledTimes(2);
+    });
+
+    it("createMongooseErrorMapper maps Mongo 11000, CastError, ValidationError and returns null for other errors", () => {
+        const mapper = createMongooseErrorMapper();
+
+        // Duplicate key error with keyPattern
+        const dupWithPattern = Object.assign(new Error("E11000 duplicate key"), {
+            code: 11000,
+            keyPattern: { userId: 1 },
+        });
+        expect(mapper(dupWithPattern)).toEqual({
+            statusCode: 409,
+            code: ErrorCode.CONFLICT,
+            message: "Resource already exists",
+            details: { fields: ["userId"] },
+        });
+
+        // Duplicate key error with keyValue fallback
+        const dupWithValue = Object.assign(new Error("E11000 duplicate key"), {
+            code: 11000,
+            keyValue: { code: "ADMIN" },
+        });
+        expect(mapper(dupWithValue)).toEqual({
+            statusCode: 409,
+            code: ErrorCode.CONFLICT,
+            message: "Resource already exists",
+            details: { fields: ["code"] },
+        });
+
+        // Duplicate key error without keyPattern/keyValue
+        const dupPlain = { code: 11000 };
+        expect(mapper(dupPlain)).toEqual({
+            statusCode: 409,
+            code: ErrorCode.CONFLICT,
+            message: "Resource already exists",
+        });
+
+        // Real mongoose.Error.CastError
+        const realCastErr = new mongoose.Error.CastError("ObjectId", "bad-id", "_id");
+        expect(mapper(realCastErr)).toEqual({
+            statusCode: 400,
+            code: ErrorCode.INVALID_ID,
+            message: "Invalid identifier format",
+            details: { field: "_id" },
+        });
+
+        // Duck-typed CastError without path
+        const duckCastErr = Object.assign(new Error("Cast failed"), { name: "CastError" });
+        expect(mapper(duckCastErr)).toEqual({
+            statusCode: 400,
+            code: ErrorCode.INVALID_ID,
+            message: "Invalid identifier format",
+        });
+
+        // Real mongoose.Error.ValidationError and duck-typed ValidationError
+        const realValidationErr = new mongoose.Error.ValidationError();
+        expect(mapper(realValidationErr)).toEqual({
+            statusCode: 400,
+            code: ErrorCode.VALIDATION_ERROR,
+            message: "Data validation failed",
+        });
+
+        const duckValidationErr = Object.assign(new Error("Validation failed"), { name: "ValidationError" });
+        expect(mapper(duckValidationErr)).toEqual({
+            statusCode: 400,
+            code: ErrorCode.VALIDATION_ERROR,
+            message: "Data validation failed",
+        });
+
+        // Non-Mongo errors return null
+        expect(mapper(new Error("Generic failure"))).toBeNull();
+        expect(mapper(new AppError(404, ErrorCode.NOT_FOUND, "Not found"))).toBeNull();
+        expect(mapper(null)).toBeNull();
+        expect(mapper(undefined)).toBeNull();
+        expect(mapper({ code: 500 })).toBeNull();
+    });
+
     it("works seamlessly alongside createMongoosePasswordResetTokenStore on the same injected Connection", async () => {
         const resetStore = createMongoosePasswordResetTokenStore({
             connection: connA,
@@ -538,8 +1020,6 @@ describe("Mongoose 9 adapter subpath (src/mongoose)", () => {
             passwordHash: "hash-init",
             status: "ACTIVE",
             roleIds: [],
-            org: "Security",
-            partname: "IAM",
         });
 
         const expiresAt = new Date(Date.now() + 15 * 60_000);

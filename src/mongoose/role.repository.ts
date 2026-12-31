@@ -151,7 +151,7 @@ export class MongooseRoleRepository implements RoleRepository {
             return toRoleRecord(created.toObject() as LeanRoleDoc);
         } catch (error) {
             if (isMongoDuplicateKeyError(error)) {
-                throw new AppError(409, ErrorCode.ROLE_ALREADY_EXISTS, `Role code '${normalizedCode}' already exists`);
+                throw new AppError(409, ErrorCode.CONFLICT, `Role code '${normalizedCode}' already exists`);
             }
             throw error;
         }

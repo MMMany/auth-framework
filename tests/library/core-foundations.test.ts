@@ -15,6 +15,7 @@ import type {
     SystemRoleCodesConfig,
 } from "../../src/core/config/types.js";
 import { AppError, ErrorCode } from "../../src/core/errors/app-error.js";
+import { DEFAULT_AUTH_PERMISSIONS } from "../../src/core/rbac/default-permissions.js";
 import { noopLogger, type AuthLogger } from "../../src/core/logger/logger.js";
 import { redactSensitiveData } from "../../src/core/logger/redact.js";
 import { generateRandomToken, sha256Hex } from "../../src/core/security/hash.js";
@@ -40,10 +41,27 @@ describe("core foundations", () => {
             expect(err.message).toBe("System role cannot be deleted");
             expect(err.details).toEqual({ roleCode: "SUPER_ADMIN" });
             expect(err.isOperational).toBe(true);
-            expect(Object.keys(ErrorCode)).toHaveLength(33);
+            expect(Object.keys(ErrorCode)).toHaveLength(29);
+            expect(ErrorCode.NOT_IMPLEMENTED).toBe("NOT_IMPLEMENTED");
             expect(ErrorCode.AUTH_TOKEN_REUSE_DETECTED).toBe("AUTH_TOKEN_REUSE_DETECTED");
             expect(ErrorCode.USER_SELF_ROLE_LOCKOUT).toBe("USER_SELF_ROLE_LOCKOUT");
             expect(ErrorCode.PERMISSION_INVALID_KEYS).toBe("PERMISSION_INVALID_KEYS");
+
+            // Dead error codes removed
+            const codeRecord = ErrorCode as Record<string, string>;
+            expect(codeRecord.AUTH_ACCOUNT_REJECTED).toBeUndefined();
+            expect(codeRecord.AUTH_REFRESH_TOKEN_INVALID).toBeUndefined();
+            expect(codeRecord.AUTH_REFRESH_TOKEN_EXPIRED).toBeUndefined();
+            expect(codeRecord.PASSWORD_CURRENT_INVALID).toBeUndefined();
+            expect(codeRecord.ROLE_ALREADY_EXISTS).toBeUndefined();
+        });
+
+        it("keeps DEFAULT_AUTH_PERMISSIONS descriptions neutral without host-specific org/partname fields", () => {
+            for (const item of DEFAULT_AUTH_PERMISSIONS) {
+                expect(item.description).not.toMatch(/org|partname/i);
+            }
+            const usersUpdate = DEFAULT_AUTH_PERMISSIONS.find((item) => item.key === "users:update");
+            expect(usersUpdate?.description).toBe("사용자 프로필 정보 수정");
         });
     });
 

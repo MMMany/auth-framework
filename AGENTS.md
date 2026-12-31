@@ -16,6 +16,7 @@
 - **참조 앱(`examples/reference-app/`) 스택**: Express 5, Mongoose 9, Zod v4, `@asteasolutions/zod-to-openapi` v9, `swagger-ui-express`, `helmet`, `winston`, `dotenv`, Nginx (`nginx/default.conf`), Docker Compose (`docker-compose.yml`)
 - **테스트 스택**: Vitest, Supertest, `mongodb-memory-server`
 - **상세 설계 문서**:
+    - Dev Kit 전환 구현 계획서: `docs/superpowers/plans/2026-12-31-dev-kit-transformation.md`
     - 라이브러리 모듈화 명세서: `docs/superpowers/specs/2026-12-30-library-modularization-design.md`
     - 라이브러리 모듈화 구현 계획서: `docs/superpowers/plans/2026-12-30-library-modularization.md`
     - 초기 Auth/RBAC 설계 명세서: `docs/superpowers/specs/2026-12-30-auth-rbac-template-design.md`
@@ -32,27 +33,29 @@ auth-framework/
 ├── scripts/
 │   └── build-dual.mjs                  # Dual ESM(tsc) + CJS(esbuild) 결정적 빌드 스크립트
 ├── src/
-│   ├── index.ts                        # "." 편의 진입점 (createAuthKit 및 핵심 타입 re-export)
+│   ├── index.ts                        # "." 편의 진입점 (createQuickstartAuthKit, createAuthKit 및 핵심 타입 re-export)
 │   ├── core/                           # "./core" — 프레임워크/DB 비종속 도메인 코어
-│   │   ├── config/                     # JwtConfig, RefreshTokenConfig, AuthPolicyConfig, 기본 Zod 빌더
-│   │   ├── errors/                     # AppError, ErrorCode 상수
+│   │   ├── cache/                      # InMemoryRbacCacheAdapter (createInMemoryRbacCache)
+│   │   ├── config/                     # JwtConfig(HS256/RS256/ES256 멀티키), RefreshTokenConfig, AuthPolicyConfig(signupPolicy), 기본 Zod 빌더
+│   │   ├── errors/                     # AppError, ErrorCode 상수, ErrorMapper 타입
 │   │   ├── logger/                     # AuthLogger 인터페이스, noopLogger, redactSensitiveData
+│   │   ├── memory/                     # 공유 인메모리 저장소 5종 (createInMemoryRepositories)
 │   │   ├── ports/                      # UserRepository, RoleRepository, PermissionSnapshotRepository,
-│   │   │                               # RefreshTokenStore, RbacCacheAdapter
+│   │   │                               # RefreshTokenStore, RbacCacheAdapter, AuthAuditSink, LoginAttemptLimiter
 │   │   ├── rbac/                       # evaluateEffectivePermissions, RbacEngine, DEFAULT_AUTH_PERMISSIONS
 │   │   ├── schemas/                    # 순수 Zod 스키마 (OpenAPI 부수효과 없음)
-│   │   ├── security/                   # scrypt password, sha256/token, HS256 JWT
+│   │   ├── security/                   # scrypt password, sha256/token, HS256/RS256/ES256 JWT, InMemoryLoginAttemptLimiter
 │   │   └── services/                   # AuthService, UsersService, RolesService, PermissionsService
-│   ├── mongoose/                       # "./mongoose" — Mongoose 9 어댑터 (Connection/컬렉션 DI)
-│   ├── express/                        # "./express" — Express 5 어댑터, WeakMap 컨텍스트, createAuthKit
+│   ├── mongoose/                       # "./mongoose" — Mongoose 9 어댑터 (순수 CoreUser + MongooseUserExtension, createMongooseErrorMapper)
+│   ├── express/                        # "./express" — Express 5 어댑터, WeakMap 컨텍스트, createQuickstartAuthKit, createAuthKit, createRouter()
 │   ├── password-reset/                 # "./password-reset" — 선택형 비밀번호 초기화 + 메일 모듈
 │   │   └── mongoose.ts                 # "./password-reset/mongoose" — optional mongoose 전용 토큰 스토어
-│   ├── cli/                            # "./cli" — 호스트 스크립트용 프로그래매틱 운영 유틸
-│   └── testing/                        # "./testing" — 5개 인메모리 스토어, MockMailProvider, 픽스처
+│   ├── cli/                            # "./cli" — 호스트 스크립트용 운영 유틸 (bootstrapAuth, runAuthCli, init/append/seed)
+│   └── testing/                        # "./testing" — 인메모리 스토어 re-export, MockMailProvider, 픽스처
 ├── examples/
-│   └── reference-app/                  # 기존 단독 실행 API 서버 (Winston + Swagger + Helmet + CLI 래퍼)
-├── seeds/
-│   └── users.example.json              # 복수 계정 시딩 예시 (seeds/*.json 은 .gitignore 제외)
+│   └── reference-app/                  # 단독 실행 참조 API 서버 (Winston + Swagger + Helmet + CLI 래퍼)
+│       └── seeds/
+│           └── users.example.json      # 복수 계정 시딩 예시 (seeds/*.json 은 .gitignore 제외)
 └── tests/
     ├── setup/mongo-memory.ts           # mongodb-memory-server 테스트 하네스
     ├── unit/                           # 순수 단위 테스트
@@ -63,16 +66,16 @@ auth-framework/
 
 ### Subpath Exports (8개)
 
-| Subpath                     | 진입점                           | 역할 및 의존 경계                                                                          |
-| --------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------ |
-| `.`                         | `src/index.ts`                   | `createAuthKit`, `AppError`, `ErrorCode` 및 핵심 코어 타입 편의 진입점 (`mongoose` 비의존) |
-| `./core`                    | `src/core/index.ts`              | 프레임워크/DB 비종속 도메인 서비스, 포트, 보안 유틸, RBAC 엔진, 순수 Zod 스키마            |
-| `./mongoose`                | `src/mongoose/index.ts`          | `Connection`/컬렉션 DI 기반 Mongoose 9 모델·리포지토리·리프레시/비번초기화 토큰 스토어     |
-| `./express`                 | `src/express/index.ts`           | `createAuthKit`, `WeakMap` 컨텍스트, 미들웨어, 분리된 라우터 팩토리, 직렬화기/에러 핸들러  |
-| `./password-reset`          | `src/password-reset/index.ts`    | `PasswordResetService`, `createPasswordResetRouter`, 메일 어댑터 (`mongoose` 비의존)       |
-| `./password-reset/mongoose` | `src/password-reset/mongoose.ts` | `createMongoosePasswordResetTokenStore` / `createPasswordResetTokenModel` 전용 진입점      |
-| `./cli`                     | `src/cli/index.ts`               | `initPermissionSnapshot`, `appendPermissionSnapshot`, `seedRoles`, `seedUsers`             |
-| `./testing`                 | `src/testing/index.ts`           | 5개 인메모리 저장소, `MockMailProvider`, 테스트 토큰 픽스처 (`mongoose` 비의존)            |
+| Subpath                     | 진입점                           | 역할 및 의존 경계                                                                                                        |
+| --------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `.`                         | `src/index.ts`                   | `createQuickstartAuthKit`, `createAuthKit`, `AppError`, `ErrorCode` 및 핵심 편의 진입점 (`mongoose` 비의존)              |
+| `./core`                    | `src/core/index.ts`              | 프레임워크/DB 비종속 도메인 서비스, 포트, 멀티키/비대칭 JWT, 인메모리 어댑터, RBAC 엔진, 순수 Zod 스키마                 |
+| `./mongoose`                | `src/mongoose/index.ts`          | `Connection`/컬렉션 DI 기반 순수 `CoreUser` 스키마·`MongooseUserExtension`(`createMongooseUserRepository`), 에러 매퍼    |
+| `./express`                 | `src/express/index.ts`           | `createQuickstartAuthKit`, `createAuthKit`, 통합 `createRouter()`, `WeakMap` 컨텍스트, 미들웨어, 분리 라우터/에러 핸들러 |
+| `./password-reset`          | `src/password-reset/index.ts`    | `PasswordResetService`, `createPasswordResetRouter`, 메일 어댑터 (`mongoose` 비의존)                                     |
+| `./password-reset/mongoose` | `src/password-reset/mongoose.ts` | `createMongoosePasswordResetTokenStore` / `createPasswordResetTokenModel` 전용 진입점                                    |
+| `./cli`                     | `src/cli/index.ts`               | `bootstrapAuth`, `runAuthCli`, `initPermissionSnapshot`, `appendPermissionSnapshot`, `seedRoles`, `seedUsers`            |
+| `./testing`                 | `src/testing/index.ts`           | 5개 인메모리 저장소, `MockMailProvider`, 테스트 토큰 픽스처 (`mongoose` 비의존)                                          |
 
 ---
 
@@ -87,7 +90,7 @@ auth-framework/
     - 루트 `package.json`의 `dependencies`는 `jsonwebtoken`과 `cookie-parser`만 유지하고, `"sideEffects": false`를 지킵니다.
 
 2. **PII 저장 최소화**
-    - `CoreUser` 및 기본 `DefaultUser` 스키마에 `email` 필드를 강제하지 마세요. 기본 사내 참조 프로필은 `userId`, `org`, `partname`을 기준으로 유지합니다.
+    - 순수 `CoreUser` 계약 및 기본 Mongoose 스키마(`createCoreUserSchema`)에 `email`이나 조직 필드를 강제하지 마세요. 호스트별 확장 필드(예: 참조 앱의 `org`, `partname`)는 `MongooseUserExtension`으로 선언적으로 확장합니다.
     - 메일 발송 주소는 발송 시점에만 `resolveRecipient(user)` 훅 또는 `${user.userId}@${mailFixedDomain}`으로 동적 조합합니다.
     - Soft Delete된 사용자의 `userId`는 사내 감사 추적을 위해 영구 점유합니다(Partial Unique Index로 재사용을 허용하지 않음).
     - 어떤 API 응답이나 로그에도 `passwordHash`, 원문 비밀번호, 원문 토큰을 노출하지 마세요.
@@ -151,8 +154,8 @@ grep -rn "declare global\|process\.env\|dotenv\|zod-to-openapi\|swagger-ui-expre
 npm run permissions:init
 npm run permissions:append -- --note "변경 사유"
 npm run seed:roles
-npm run seed:users -- --file ./seeds/users.local.json --dry-run
-npm run seed:users -- --file ./seeds/users.local.json
+npm run seed:users -- --file ./examples/reference-app/seeds/users.local.json --dry-run
+npm run seed:users -- --file ./examples/reference-app/seeds/users.local.json
 ```
 
 라이브러리 문서 동기화 및 로컬 빌드:

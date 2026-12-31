@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AppError, ErrorCode } from "../core/errors/app-error.js";
+import { AppError, ErrorCode } from "../errors/app-error.js";
 import type {
     CreateRoleRecordInput,
     ListRolesRepositoryQuery,
@@ -7,7 +7,7 @@ import type {
     RoleRepository,
     SoftDeleteRoleInput,
     UpdateRoleRecordInput,
-} from "../core/ports/role.repository.js";
+} from "../ports/role.repository.js";
 
 export interface InMemoryRoleRepositoryOptions {
     idGenerator?: () => string;
@@ -122,7 +122,9 @@ export class InMemoryRoleRepository implements RoleRepository {
     async create(input: CreateRoleRecordInput): Promise<RoleRecord> {
         const normalizedCode = normalizeCode(input.code);
         if (this.idByCode.has(normalizedCode)) {
-            throw new AppError(409, ErrorCode.ROLE_ALREADY_EXISTS, `Role code '${normalizedCode}' already exists`);
+            throw new AppError(409, ErrorCode.CONFLICT, `Role code '${normalizedCode}' already exists`, {
+                fields: ["code"],
+            });
         }
 
         const now = new Date();

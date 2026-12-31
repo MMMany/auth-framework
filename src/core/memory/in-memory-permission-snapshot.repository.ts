@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { AppError, ErrorCode } from "../core/errors/app-error.js";
+import { AppError, ErrorCode } from "../errors/app-error.js";
 import type {
     CreatePermissionSnapshotInput,
     ListPermissionSnapshotsRepositoryQuery,
     PermissionSnapshotRecord,
     PermissionSnapshotRepository,
-} from "../core/ports/permission-snapshot.repository.js";
+} from "../ports/permission-snapshot.repository.js";
 
 export interface InMemoryPermissionSnapshotRepositoryOptions {
     idGenerator?: () => string;

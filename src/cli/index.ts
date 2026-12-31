@@ -19,3 +19,21 @@ export {
     type SkippedSeedUser,
     type SeedUsersResult,
 } from "./users.js";
+
+export {
+    bootstrapAuth,
+    type BootstrapAuthDeps,
+    type BootstrapAuthConfig,
+    type BootstrapAuthOptions,
+    type BootstrapAuthResult,
+} from "./bootstrap.js";
+
+export {
+    parseAuthCliCommand,
+    runAuthCli,
+    type AuthCliCommandName,
+    type ParsedAuthCliCommand,
+    type AuthCliRunnerOptions,
+    type AuthCliCommandResult,
+    type AuthCliRunResult,
+} from "./runner.js";

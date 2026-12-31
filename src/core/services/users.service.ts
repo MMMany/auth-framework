@@ -2,6 +2,7 @@ import { DEFAULT_SYSTEM_ROLE_CODES } from "../config/defaults.js";
 import type { SystemRoleCodesConfig } from "../config/types.js";
 import { AppError, ErrorCode } from "../errors/app-error.js";
 import { noopLogger, type AuthLogger } from "../logger/logger.js";
+import { emitAuditEvent, type AuthAuditSink } from "../ports/audit.port.js";
 import type { RefreshTokenStore } from "../ports/refresh-token.store.js";
 import type { RoleRepository } from "../ports/role.repository.js";
 import type { BaseListUsersQuery, CoreUser, UserRepository } from "../ports/user.repository.js";
@@ -67,6 +68,7 @@ export interface UsersServiceDependencies<
     refreshTokenStore: RefreshTokenStore;
     rbac: RbacEngine<TUser, TPermission>;
     systemRoleCodes?: Partial<SystemRoleCodesConfig>;
+    onAuditEvent?: AuthAuditSink;
     logger?: AuthLogger;
 }
 
@@ -81,6 +83,7 @@ export class UsersService<
     private readonly refreshTokenStore: RefreshTokenStore;
     private readonly rbac: RbacEngine<TUser, TPermission>;
     private readonly systemRoleCodes: SystemRoleCodesConfig;
+    private readonly onAuditEvent?: AuthAuditSink;
     private readonly logger: AuthLogger;
 
     constructor(deps: UsersServiceDependencies<TUser, TUpdateExtra, TListFilter, TPermission>) {
@@ -92,6 +95,7 @@ export class UsersService<
             superAdmin: deps.systemRoleCodes?.superAdmin ?? DEFAULT_SYSTEM_ROLE_CODES.superAdmin,
             defaultUser: deps.systemRoleCodes?.defaultUser ?? DEFAULT_SYSTEM_ROLE_CODES.defaultUser,
         };
+        this.onAuditEvent = deps.onAuditEvent;
         this.logger = (deps.logger ?? noopLogger).child("users");
     }
 
@@ -154,6 +158,123 @@ export class UsersService<
         return uniqueIds;
     }
 
+    private async resolveApprovalRoleIds(roleIds?: readonly string[]): Promise<string[]> {
+        if (roleIds && roleIds.length > 0) {
+            return this.resolveValidatedActiveRoleIds(roleIds);
+        }
+
+        const defaultRole = await this.roles.findActiveByCode(this.systemRoleCodes.defaultUser);
+        if (!defaultRole) {
+            throw new AppError(
+                404,
+                ErrorCode.ROLE_NOT_FOUND,
+                `Default ${this.systemRoleCodes.defaultUser} role not found`,
+            );
+        }
+        return [defaultRole.id];
+    }
+
+    private async handleAtomicStatusTransitionNull(targetId: string, action: "approve" | "reject"): Promise<never> {
+        const current = await this.users.findActiveById(targetId);
+        if (current) {
+            throw new AppError(
+                409,
+                ErrorCode.USER_INVALID_STATUS_TRANSITION,
+                `Cannot ${action} user in ${current.status} status`,
+            );
+        }
+        throw new AppError(404, ErrorCode.USER_NOT_FOUND, "User not found");
+    }
+
+    private async approveUser(
+        actorId: string,
+        user: TUser,
+        input: ApprovalBody,
+        now: Date,
+    ): Promise<AdminUserDetail<TUser>> {
+        if (user.status === "ACTIVE") {
+            throw new AppError(409, ErrorCode.USER_INVALID_STATUS_TRANSITION, "User is already active");
+        }
+
+        const assignedRoleIds = await this.resolveApprovalRoleIds(input.roleIds);
+        const updated = await this.users.approve(user.id, {
+            approvedBy: actorId,
+            approvedAt: now,
+            roleIds: assignedRoleIds,
+            expectedStatus: user.status,
+        });
+        if (!updated) {
+            return this.handleAtomicStatusTransitionNull(user.id, "approve");
+        }
+
+        this.logger.info("Admin approved user registration", {
+            actorId,
+            targetId: user.id,
+            targetUserId: updated.userId,
+            previousStatus: user.status,
+        });
+
+        await emitAuditEvent(
+            this.onAuditEvent,
+            {
+                type: "user.approved",
+                actorId,
+                targetId: updated.id,
+                userId: updated.userId,
+                metadata: { previousStatus: user.status, roleIds: assignedRoleIds },
+            },
+            this.logger,
+        );
+
+        const rolesMap = await this.loadActiveRolesMap(updated.roleIds);
+        return this.toAdminUserDetail(updated, rolesMap);
+    }
+
+    private async rejectUser(
+        actorId: string,
+        user: TUser,
+        input: ApprovalBody,
+        now: Date,
+    ): Promise<AdminUserDetail<TUser>> {
+        if (user.status !== "PENDING") {
+            throw new AppError(
+                409,
+                ErrorCode.USER_INVALID_STATUS_TRANSITION,
+                `Cannot reject user in ${user.status} status`,
+            );
+        }
+
+        const updated = await this.users.reject(user.id, {
+            approvedBy: actorId,
+            approvedAt: now,
+            reason: input.reason ?? null,
+        });
+        if (!updated) {
+            return this.handleAtomicStatusTransitionNull(user.id, "reject");
+        }
+
+        this.logger.info("Admin rejected user registration", {
+            actorId,
+            targetId: user.id,
+            targetUserId: updated.userId,
+        });
+
+        await emitAuditEvent(
+            this.onAuditEvent,
+            {
+                type: "user.rejected",
+                actorId,
+                targetId: updated.id,
+                userId: updated.userId,
+                metadata: { reason: input.reason ?? null },
+            },
+            this.logger,
+        );
+
+        const rolesMap = await this.loadActiveRolesMap(updated.roleIds);
+        return this.toAdminUserDetail(updated, rolesMap);
+    }
+
     async getMyProfile(
         userId: string,
         authContext?: AuthUserContext<TUser, TPermission>,
@@ -195,13 +316,24 @@ export class UsersService<
             id: user.id,
             userId: user.userId,
         });
+
+        await emitAuditEvent(
+            this.onAuditEvent,
+            {
+                type: "user.password.changed",
+                actorId: user.id,
+                targetId: user.id,
+                userId: user.userId,
+            },
+            this.logger,
+        );
     }
 
     async listUsers(query: BaseListUsersQuery & TListFilter): Promise<ListUsersResult<TUser>> {
         if (!this.users.list) {
             throw new AppError(
                 501,
-                ErrorCode.FEATURE_DISABLED,
+                ErrorCode.NOT_IMPLEMENTED,
                 "UserRepository.list is not implemented by this repository",
             );
         }
@@ -235,80 +367,18 @@ export class UsersService<
         }
 
         const now = new Date();
-
         if (input.decision === "APPROVE") {
-            if (user.status === "ACTIVE") {
-                throw new AppError(409, ErrorCode.USER_INVALID_STATUS_TRANSITION, "User is already active");
-            }
-
-            let assignedRoleIds: string[];
-            if (input.roleIds && input.roleIds.length > 0) {
-                assignedRoleIds = await this.resolveValidatedActiveRoleIds(input.roleIds);
-            } else {
-                const defaultRole = await this.roles.findActiveByCode(this.systemRoleCodes.defaultUser);
-                if (!defaultRole) {
-                    throw new AppError(
-                        404,
-                        ErrorCode.ROLE_NOT_FOUND,
-                        `Default ${this.systemRoleCodes.defaultUser} role not found`,
-                    );
-                }
-                assignedRoleIds = [defaultRole.id];
-            }
-
-            const updated = await this.users.approve(targetId, {
-                approvedBy: actorId,
-                approvedAt: now,
-                roleIds: assignedRoleIds,
-            });
-            if (!updated) {
-                throw new AppError(404, ErrorCode.USER_NOT_FOUND, "User not found");
-            }
-
-            this.logger.info("Admin approved user registration", {
-                actorId,
-                targetId,
-                targetUserId: updated.userId,
-                previousStatus: user.status,
-            });
-
-            const rolesMap = await this.loadActiveRolesMap(updated.roleIds);
-            return this.toAdminUserDetail(updated, rolesMap);
+            return this.approveUser(actorId, user, input, now);
         }
 
-        // decision === 'REJECT'
-        if (user.status !== "PENDING") {
-            throw new AppError(
-                409,
-                ErrorCode.USER_INVALID_STATUS_TRANSITION,
-                `Cannot reject user in ${user.status} status`,
-            );
-        }
-
-        const updated = await this.users.reject(targetId, {
-            approvedBy: actorId,
-            approvedAt: now,
-            reason: input.reason ?? null,
-        });
-        if (!updated) {
-            throw new AppError(404, ErrorCode.USER_NOT_FOUND, "User not found");
-        }
-
-        this.logger.info("Admin rejected user registration", {
-            actorId,
-            targetId,
-            targetUserId: updated.userId,
-        });
-
-        const rolesMap = await this.loadActiveRolesMap(updated.roleIds);
-        return this.toAdminUserDetail(updated, rolesMap);
+        return this.rejectUser(actorId, user, input, now);
     }
 
-    async updateUserProfile(targetId: string, input: TUpdateExtra): Promise<AdminUserDetail<TUser>> {
+    async updateUserProfile(targetId: string, input: TUpdateExtra, actorId?: string): Promise<AdminUserDetail<TUser>> {
         if (!this.users.updateProfile) {
             throw new AppError(
                 501,
-                ErrorCode.FEATURE_DISABLED,
+                ErrorCode.NOT_IMPLEMENTED,
                 "UserRepository.updateProfile is not implemented by this repository",
             );
         }
@@ -322,6 +392,17 @@ export class UsersService<
             targetId,
             targetUserId: updated.userId,
         });
+
+        await emitAuditEvent(
+            this.onAuditEvent,
+            {
+                type: "user.profile.updated",
+                actorId,
+                targetId: updated.id,
+                userId: updated.userId,
+            },
+            this.logger,
+        );
 
         const rolesMap = await this.loadActiveRolesMap(updated.roleIds);
         return this.toAdminUserDetail(updated, rolesMap);
@@ -353,6 +434,17 @@ export class UsersService<
             targetUserId: updated.userId,
         });
 
+        await emitAuditEvent(
+            this.onAuditEvent,
+            {
+                type: "user.soft_deleted",
+                actorId,
+                targetId: updated.id,
+                userId: updated.userId,
+            },
+            this.logger,
+        );
+
         return {
             id: updated.id,
             userId: updated.userId,
@@ -380,6 +472,18 @@ export class UsersService<
             targetUserId: updated.userId,
             roleIds: validatedRoleIds,
         });
+
+        await emitAuditEvent(
+            this.onAuditEvent,
+            {
+                type: "user.roles.assigned",
+                actorId,
+                targetId: updated.id,
+                userId: updated.userId,
+                metadata: { roleIds: validatedRoleIds },
+            },
+            this.logger,
+        );
 
         const rolesMap = await this.loadActiveRolesMap(updated.roleIds);
         return this.toAdminUserDetail(updated, rolesMap);
@@ -416,6 +520,18 @@ export class UsersService<
             roleId,
             roleCode: role.code,
         });
+
+        await emitAuditEvent(
+            this.onAuditEvent,
+            {
+                type: "user.role.revoked",
+                actorId,
+                targetId: updated.id,
+                userId: updated.userId,
+                metadata: { roleId, roleCode: role.code },
+            },
+            this.logger,
+        );
 
         const rolesMap = await this.loadActiveRolesMap(updated.roleIds);
         return this.toAdminUserDetail(updated, rolesMap);
